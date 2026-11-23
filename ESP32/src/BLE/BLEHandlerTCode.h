@@ -44,7 +44,7 @@ private:
     
     void setupCharacteristics(NimBLEService *pService, NimBLEAdvertising *pAdvertising, QueueHandle_t tcodeQueue) override {
         LogHandler::checkHeapIntegrity(TagHandler::BLEHandler, "at begining of setupCharacteristics");
-        m_characteristic = new NimBLECharacteristic(CHARACTERISTIC_UUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE_NR);
+        m_characteristic = new NimBLECharacteristic(CHARACTERISTIC_UUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY | NIMBLE_PROPERTY::WRITE_NR);
         LogHandler::checkHeapIntegrity(TagHandler::BLEHandler, "after new NimBLECharacteristic");
         m_characteristic->setCallbacks(getCaracteristicCallbacks(tcodeQueue));
         pService->addCharacteristic(m_characteristic);

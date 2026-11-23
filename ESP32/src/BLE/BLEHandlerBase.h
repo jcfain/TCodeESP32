@@ -73,12 +73,12 @@ public:
         setupCharacteristics(pService, pAdvertising, tcodeQueue);
         LogHandler::checkHeapIntegrity(TagHandler::BLEHandler, "after setupCharacteristics");
         
-        // LogHandler::debug(TagHandler::BLEHandler, "Starting BLE service");
-        // if(pService->start()) {
-        //     LogHandler::info(TagHandler::BLEHandler, "Started BLE service");
-        // } else {
-        //     LogHandler::error(TagHandler::BLEHandler, "Failed to start BLE service.");
-        // }
+        LogHandler::debug(TagHandler::BLEHandler, "Starting BLE service");
+        if(pService->start()) {
+            LogHandler::info(TagHandler::BLEHandler, "Started BLE service");
+        } else {
+            LogHandler::error(TagHandler::BLEHandler, "Failed to start BLE service.");
+        }
         
         LogHandler::debug(TagHandler::BLEHandler, "Starting BLE advertising");
         if(pAdvertising->start())
