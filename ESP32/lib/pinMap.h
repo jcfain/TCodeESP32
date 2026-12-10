@@ -691,3 +691,79 @@ class PinMapSSR1PCB : public PinMapSSR {
     protected: 
         PinMapSSR1PCB(DeviceType deviceType, BoardType boardType) : PinMapSSR(deviceType, boardType) {}
 };
+
+/**
+ * SSR1PCB V2.0 - Millibyte SSR1 controller on an ESP32-S3-WROOM-1-N4 (no PSRAM).
+ * GPIO numbers come from the V2.0 netlist (Netlist_SCore_SR1_2026-09-29.tel):
+ *
+ *   Function                          GPIO       Net            Notes
+ *   BLDC driver enable                35         FOC_EN_ESP     -> MS8313 EN1/EN2/EN3 (tied) through 10k
+ *   BLDC PWM 1 / 2 / 3                36/37/38   FOC_IN1..3     -> MS8313 IN1/IN2/IN3
+ *   Encoder SSI CSN                   39         SSI_CSN        MT6701 pin 8, used as SPI chip select
+ *   Encoder SSI CLK                   40         SSI_CLK        MT6701 pin 7, SPI SCK (see variant pins_arduino.h)
+ *   Encoder SSI DATA                  41         SSI_DATA       MT6701 pin 6, SPI MISO
+ *   Hall / end-stop sensor            14         HALL           3-pin header (GND, 3V3, HALL)
+ *   I2C SDA / SCL                     4 / 5      I2C_SDA/SCL    SH1.0 4-pin display connector, 4k7 pull-ups
+ *   Case fan PWM                      8          PWM_FAN        4-pin Molex 47053 fan header
+ *   Case fan tach                     18         TACH_FAN       input, not consumed by the firmware yet
+ *   Driver nFAULT / nRESET / nSLEEP   48/47/21   M_N*           10k pull-ups to 3V3, driver runs with them floating
+ *   Status LED                        1          STAT           green LED through 2k
+ *   USR1 expansion header             11/10/9    IO11/IO10/IO9  header pins 1/2/3, bare GPIO with no power pins
+ *   Native USB D- / D+                19 / 20    DM / DP        behind a TS3USB221 mux (USB-DATA or USB-PD port)
+ *   UART0 TX / RX                     43 / 44    TX / RX        test pads only, no USB-UART bridge
+ *   SENSE_3V3 / SENSE_5V / SENSE_VPD  6 / 2 / 7                 labelled but NOT wired on V2.0 (single-pin nets)
+ *
+ * The runtime BLDC pin map is the PinMapSSR singleton, loaded from the pins file.
+ * This class only supplies the board defaults that SettingsFactory::defaultPinout writes there.
+ */
+class PinMapSSR1PCBV2 : public PinMapSSR {
+    public:
+        // Hardware that has a pin on the board but no PinMap slot yet. Kept here so the
+        // numbers live next to the rest of the pinout instead of being rediscovered later.
+        static constexpr int8_t FAN_TACH_PIN = 18;
+        static constexpr int8_t DRIVER_NFAULT_PIN = 48;
+        static constexpr int8_t DRIVER_NRESET_PIN = 47;
+        static constexpr int8_t DRIVER_NSLEEP_PIN = 21;
+        static constexpr int8_t STATUS_LED_PIN = 1;
+        static constexpr int8_t USR1_HEADER_PIN1 = 11;
+        static constexpr int8_t USR1_HEADER_PIN2 = 10;
+        static constexpr int8_t USR1_HEADER_PIN3 = 9;
+        static constexpr int8_t SENSE_3V3_PIN = 6; // not wired on V2.0
+        static constexpr int8_t SENSE_5V_PIN = 2;  // not wired on V2.0
+        static constexpr int8_t SENSE_VPD_PIN = 7; // not wired on V2.0
+
+        static PinMapSSR1PCBV2* getInstance()
+        {
+            static PinMapSSR1PCBV2 instance(DeviceType::SSR1, BoardType::SSR1PCB_V2);
+            return &instance;
+        }
+        void overideDefaults() override {
+            setEncoder(-1); // MT6701 is read over SSI; no PWM encoder output is wired
+            setChipSelect(39);
+            setEnable(35);
+            setPwmChannel1(36);
+            setPwmChannel2(37);
+            setPwmChannel3(38);
+            setHallEffect(14);
+
+            setI2cSda(4);
+            setI2cScl(5);
+
+            setCaseFan(8);
+
+            setValve(-1);
+            setTwist(-1);
+            setSqueeze(-1);
+            setVibe0(-1);
+            setVibe1(-1);
+            setVibe2(-1);
+            setVibe3(-1);
+            setSleeveTemp(-1);
+            setInternalTemp(-1);
+            setHeater(-1);
+            setTwistFeedBack(-1);
+
+        }
+    protected:
+        PinMapSSR1PCBV2(DeviceType deviceType, BoardType boardType) : PinMapSSR(deviceType, boardType) {}
+};

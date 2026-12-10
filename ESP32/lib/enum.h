@@ -121,10 +121,13 @@ enum class BoardType: int
     DEVKIT_C5,
     DEVKIT_C6,
     DEVKIT_E22,
+    // Explicit value: matches the Millibyte firmware (millibyte-products/TCodeESP32), where
+    // SR6PCB takes 6, so a saved boardType stays valid when moving between the two builds.
+    SSR1PCB_V2 = 10, // SSR1PCB V2.0: ESP32-S3-WROOM-1, MS8313 3-phase driver, MT6701 SSI encoder
     MAX
 };
 #ifdef MOTOR_TYPE_BLDC
-#define BOARD_TYPES_HELP "Sets system board type and changes the default pinout.\nValid values are: DEVKIT=0, ZERO=1, SSR1PCB=5"
+#define BOARD_TYPES_HELP "Sets system board type and changes the default pinout.\nValid values are: DEVKIT=0, ZERO=1, SSR1PCB=5, SSR1PCB_V2=10"
 #else
 #define BOARD_TYPES_HELP "Sets system board type and changes the default pinout.\nValid values are: DEVKIT=0, ZERO=1, N8R8=2, SR6MB=3, InControl=4"
 #endif
