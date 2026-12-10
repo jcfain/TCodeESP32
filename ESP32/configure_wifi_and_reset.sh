@@ -14,6 +14,28 @@ BAUD=115200
 COMMAND_TIMEOUT=5
 IP_TIMEOUT=30
 
+# USB ids that can be a TCode controller, best first: Espressif native
+# USB-serial/JTAG (SR6PCB, SSR1PCB V2), then the USB-UART bridges on dev
+# boards and the SSR1PCB V1. Anything else on the bus (a headset, another
+# vendor's dev board, a phone) is ignored rather than guessed at.
+KNOWN_USB_IDS=(
+    "303a:1001" "303a:0002"                           # Espressif USB JTAG/serial, USB CDC
+    "10c4:ea60" "10c4:ea70"                           # Silicon Labs CP210x
+    "1a86:7523" "1a86:55d4"                           # WCH CH340 / CH9102
+    "0403:6001" "0403:6010" "0403:6014" "0403:6015"   # FTDI
+)
+
+# Print "vid:pid product" for a tty name (ttyACM2), or fail if it is not USB.
+usb_id_of() {
+    local dev
+    dev=$(readlink -f "/sys/class/tty/$1/device" 2>/dev/null) || return 1
+    while [[ -n "$dev" && "$dev" != "/" && ! -f "$dev/idVendor" ]]; do
+        dev=$(dirname "$dev")
+    done
+    [[ -f "$dev/idVendor" ]] || return 1
+    printf '%s:%s %s\n' "$(cat "$dev/idVendor")" "$(cat "$dev/idProduct")" "$(cat "$dev/product" 2>/dev/null || echo '?')"
+}
+
 pick_port() {
     if [[ -n "$PORT" ]]; then
         if [[ ! -e "$PORT" ]]; then
@@ -24,25 +46,55 @@ pick_port() {
         return
     fi
 
-    if compgen -G "/dev/serial/by-id/*" > /dev/null; then
-        local first_by_id
-        first_by_id=$(ls -1 /dev/serial/by-id/* | head -n 1)
-        if [[ -n "$first_by_id" ]]; then
-            readlink -f "$first_by_id"
-            return
+    local -a found=()
+    local tty id rank i
+    for tty in /sys/class/tty/ttyUSB* /sys/class/tty/ttyACM*; do
+        [[ -e "$tty" ]] || continue
+        tty=${tty##*/}
+        id=$(usb_id_of "$tty") || continue
+        rank=""
+        for i in "${!KNOWN_USB_IDS[@]}"; do
+            if [[ "${id%% *}" == "${KNOWN_USB_IDS[$i]}" ]]; then
+                rank=$i
+                break
+            fi
+        done
+        if [[ -z "$rank" ]]; then
+            echo "Ignoring /dev/$tty ($id): not an ESP32 serial interface" >&2
+            continue
         fi
-    fi
-
-    local candidates=(/dev/ttyUSB* /dev/ttyACM*)
-    for c in "${candidates[@]}"; do
-        if [[ -e "$c" ]]; then
-            echo "$c"
-            return
-        fi
+        found+=("$(printf '%02d' "$rank")|/dev/$tty|$id")
     done
 
-    echo "No serial port found. Pass one explicitly as the third argument." >&2
-    exit 1
+    if (( ${#found[@]} == 0 )); then
+        echo "No ESP32 serial port found. Pass one explicitly as the third argument." >&2
+        exit 1
+    fi
+
+    local -a ranked
+    mapfile -t ranked < <(printf '%s\n' "${found[@]}" | sort)
+    local best_rank="${ranked[0]%%|*}"
+    local -a ties=()
+    local entry
+    for entry in "${ranked[@]}"; do
+        [[ "${entry%%|*}" == "$best_rank" ]] && ties+=("$entry")
+    done
+    if (( ${#ties[@]} > 1 )); then
+        echo "More than one ESP32 board is connected; pass the right port as the third argument:" >&2
+        for entry in "${ties[@]}"; do
+            echo "  ${entry#*|}" | sed 's/|/  /' >&2
+        done
+        exit 1
+    fi
+    if (( ${#ranked[@]} > 1 )); then
+        echo "Other ESP32-class ports present (lower priority):" >&2
+        for entry in "${ranked[@]:1}"; do
+            echo "  ${entry#*|}" | sed 's/|/  /' >&2
+        done
+    fi
+    entry="${ranked[0]#*|}"
+    echo "Detected ${entry%%|*}: ${entry#*|}" >&2
+    echo "${entry%%|*}"
 }
 
 PORT="$(pick_port)"

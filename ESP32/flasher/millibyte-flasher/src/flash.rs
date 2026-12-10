@@ -166,8 +166,43 @@ pub fn flash_bundle(
     logger.log("Flash complete; resetting device.");
     let chip = flasher.chip();
     let mut conn: Connection = flasher.into();
-    let _ = conn.reset_after(true, chip);
+    reset_after_flash(&mut conn, chip, logger);
     Ok(())
+}
+
+/// Espressif's native USB-Serial/JTAG peripheral (same constant espflash uses).
+const USB_SERIAL_JTAG_PID: u16 = 0x1001;
+
+/// Bring the chip out of the bootloader once the payloads are written.
+///
+/// On the ESP32-S3 boards (SR6PCB, SSR1PCB V2.0) we talk to the chip's own
+/// USB-Serial/JTAG peripheral. Its RTS reset is only a *core* reset and does not
+/// re-sample the GPIO0 strap, so if the user entered download mode by holding
+/// BOOT, espflash's default hard reset drops the chip straight back into the ROM
+/// bootloader and the board just prints "waiting for download". espflash's
+/// `can_rtc_wdt_reset` reads the strap register and reports exactly that case;
+/// an RTC watchdog reset is a full system reset that boots the app. In every
+/// other case (download mode entered through DTR/RTS, or a UART-bridge board)
+/// the normal hard reset is right, and the watchdog path would be a no-op.
+fn reset_after_flash(conn: &mut Connection, chip: Chip, logger: &mut dyn FlashLogger) {
+    if chip == Chip::Esp32s3 && conn.usb_pid() == USB_SERIAL_JTAG_PID {
+        match chip.can_rtc_wdt_reset(conn) {
+            Ok(true) => {
+                logger.log("Download mode was entered with BOOT; resetting with the RTC watchdog.");
+                match chip.rtc_wdt_reset(conn) {
+                    Ok(()) => return,
+                    Err(e) => logger.log(&format!(
+                        "Watchdog reset failed ({e}); falling back to a hard reset."
+                    )),
+                }
+            }
+            Ok(false) => {}
+            Err(e) => logger.log(&format!(
+                "Could not read the strap register ({e}); using a hard reset."
+            )),
+        }
+    }
+    let _ = conn.reset_after(true, chip);
 }
 
 fn lookup_usb_info(port_name: &str) -> Option<UsbPortInfo> {

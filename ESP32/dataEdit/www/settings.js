@@ -104,7 +104,8 @@ let BoardType = {
     N8R8: 2,
     CRIMZZON: 3,
     ISAAC: 4,
-    SSR1PCB: 5
+    SSR1PCB: 5,
+    SSR1PCB_V2: 10
 };
 let DeviceType = {
     NONE: 0,
@@ -854,25 +855,38 @@ function onReapplyPwmClick()
 }
 
 /**
- * Re-run the BLDC position zeroing routine. The carriage drives to its
- * reference (hall magnet, or the end stop when no hall is fitted) and the
- * axis zero is re-established. Also the way back from a stall or belt-slip
- * fault, which leaves the motor disabled on purpose.
+ * BLDC motor actions, run on the motor task:
+ *  - Recalibrate: FOC calibration (sensor direction, pole pair check, zero
+ *    electrical angle) from any carriage position, then a re-home. The way
+ *    back from a calibration that failed at boot.
+ *  - Re-home: the carriage drives to its reference (hall magnet, or the end
+ *    stop when no hall is fitted) and the axis zero is re-established. Also
+ *    the way back from a stall.
  */
-function onRecalibrateClick()
+function postMotorAction(url, busyMessage, label)
 {
     var xhr = new XMLHttpRequest();
-    xhr.open("POST", "/recalibrate", true);
+    xhr.open("POST", url, true);
     xhr.responseType = 'json';
     xhr.onreadystatechange = function() {
         if (xhr.readyState !== 4) return;
         if (xhr.status === 200) {
-            showInfoSuccess("Recalibrating. Keep clear of the rail until the carriage stops moving.");
+            showInfoSuccess(busyMessage);
         } else {
-            showError("Recalibrate failed (status " + xhr.status + ")");
+            showError(label + " failed (status " + xhr.status + ")");
         }
     };
     xhr.send();
+}
+// Full motor calibration (FOC sensor direction, pole pairs, zero electrical
+// angle), then a re-home.
+function onRecalibrateClick()
+{
+    postMotorAction("/recalibrate", "Recalibrating the motor, then re-homing. Keep clear of the rail until the carriage stops moving.", "Recalibrate");
+}
+function onRehomeClick()
+{
+    postMotorAction("/rehome", "Re-homing. Keep clear of the rail until the carriage stops moving.", "Re-home");
 }
 
 function onRestartClick(optionalMessage)
@@ -957,6 +971,11 @@ function isSSR1() {
 }
 function isSSR2() {
     return userSettings["deviceType"] == DeviceType.SSR2;
+}
+// Both SSR1 controller boards (V1 on ESP32, V2.0 on ESP32-S3) fix the device
+// type and the MT6701 encoder in hardware.
+function isSSR1PCBBoard() {
+    return isBoardType(BoardType.SSR1PCB) || isBoardType(BoardType.SSR1PCB_V2);
 }
 function isBoardType(boardType) {
     return userSettings["boardType"] === boardType;
@@ -1307,7 +1326,7 @@ function setUserSettings()
     //updateSpeedUI(userSettings["speed"]);
 
     document.getElementById('boardType').value = userSettings["boardType"];
-    const isSSR1PCB = isBoardType(BoardType.SSR1PCB);
+    const isSSR1PCB = isSSR1PCBBoard();
     const deviceTypeElement = document.getElementById("deviceType");
 	deviceTypeElement.value = userSettings["deviceType"];
     deviceTypeElement.disabled = isBoardType(BoardType.CRIMZZON) || isBoardType(BoardType.ISAAC) || isSSR1PCB;
@@ -2145,7 +2164,7 @@ function setBoardType() {
     var element = document.getElementById('boardType');
     if(confirm("This will reset the current pinout to default and you will need to restart the device. Continue?")) {
         userSettings["boardType"] = parseInt(element.value);
-        const isSSR1PCB = isBoardType(BoardType.SSR1PCB);
+        const isSSR1PCB = isSSR1PCBBoard();
         document.getElementById("deviceType").disabled = isBoardType(BoardType.CRIMZZON) || isBoardType(BoardType.ISAAC) || isSSR1PCB;
         document.getElementById("BLDC_Encoder").disabled = isSSR1PCB;
         postBoardType(userSettings["boardType"]);

@@ -275,11 +275,21 @@ public:
                 AsyncWebServerResponse* response = request->beginResponse(200, "application/json", "{\"msg\":\"reapplying\"}");
                 request->send(response); });
 
+        // Full FOC calibration (sensor direction, pole pairs, zero electrical
+        // angle) followed by a re-home.
         server->on("/recalibrate", HTTP_POST, [](AsyncWebServerRequest* request)
             {
                 LogHandler::info(Tags::Web, "/recalibrate requested");
                 MotorHandler::requestRecalibrate();
                 AsyncWebServerResponse* response = request->beginResponse(200, "application/json", "{\"msg\":\"recalibrating\"}");
+                request->send(response); });
+
+        // Find the endpoint and re-zero the axis only.
+        server->on("/rehome", HTTP_POST, [](AsyncWebServerRequest* request)
+            {
+                LogHandler::info(Tags::Web, "/rehome requested");
+                MotorHandler::requestRehome();
+                AsyncWebServerResponse* response = request->beginResponse(200, "application/json", "{\"msg\":\"rehoming\"}");
                 request->send(response); });
 
         // Lightweight liveness probe used by the web UI's post-restart poll

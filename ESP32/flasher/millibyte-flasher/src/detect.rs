@@ -108,14 +108,24 @@ fn list_candidates_inner(include_all: bool) -> Vec<Candidate> {
         .collect()
 }
 
-/// If a single bundle covers the candidate's USB VID:PID, return it.
+/// If exactly one bundle covers the candidate's USB VID:PID, return it.
+///
+/// Several Millibyte boards enumerate with the same Espressif native-USB id
+/// (SR6PCB and SSR1PCB V2.0 are both 303a:1001), so a shared id cannot pick a
+/// bundle on its own. Return `None` in that case and let the caller ask for
+/// `--board`, rather than silently flashing the first match.
 pub fn match_bundle<'a>(candidate: &Candidate, bundles: &'a [Bundle]) -> Option<&'a Bundle> {
     let usb = candidate.usb.as_ref()?;
     let key = format!("{:04x}:{:04x}", usb.vid, usb.pid);
-    bundles.iter().find(|b| {
+    let mut matches = bundles.iter().filter(|b| {
         b.manifest
             .usb_vid_pid
             .iter()
             .any(|s| s.eq_ignore_ascii_case(&key))
-    })
+    });
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(first)
 }

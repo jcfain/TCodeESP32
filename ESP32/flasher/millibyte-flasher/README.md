@@ -1,7 +1,7 @@
 # Millibyte Flasher
 
 A single-binary, zero-dependency flasher for the Millibyte TCode ESP32
-controllers (SR6PCB, SSR1PCB). Written in Rust, statically links the
+controllers (SR6PCB, SSR1PCB, SSR1PCB V2.0). Written in Rust, statically links the
 [`espflash`](https://crates.io/crates/espflash) library — no Python, no
 PlatformIO, no esptool.exe needed at runtime.
 
@@ -35,11 +35,23 @@ TCodeFlasher-<os>/
       manifest.json
     ssr1_pcb/
       ...
+    ssr1_pcb_v2/
+      ...
   README.txt
 ```
 
 The flasher discovers `firmware/<board>/manifest.json` next to the executable
 and offers each bundle in the GUI / `--board` flag.
+
+SR6PCB and SSR1PCB V2.0 both enumerate as Espressif native USB (`303a:1001`),
+so the CLI cannot tell them apart by USB id. When more than one bundle claims
+the connected device's id, pass `--board sr6_pcb` or `--board ssr1_pcb_v2`
+explicitly; the GUI always lets you pick the board.
+
+If an S3 board shows only `waiting for download` after a flash, it was put into
+download mode with the BOOT button, and the USB-Serial/JTAG reset does not
+re-sample that pin. The flasher detects this and finishes with a watchdog reset
+instead; on older builds, press RST (or power-cycle) and the firmware starts.
 
 ## Manifest schema
 

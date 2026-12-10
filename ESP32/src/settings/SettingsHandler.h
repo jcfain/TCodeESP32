@@ -312,6 +312,10 @@ public:
         JsonObject SR6PCB = boardTypes.add<JsonObject>();
         SR6PCB["name"] = "SR6PCB";
         SR6PCB["value"] = (uint8_t)BoardType::SR6PCB;
+#elif MOTOR_TYPE == 1
+        JsonObject SSR1PCB_V2 = boardTypes.add<JsonObject>();
+        SSR1PCB_V2["name"] = "SSR1PCB V2.0";
+        SSR1PCB_V2["value"] = (uint8_t)BoardType::SSR1PCB_V2;
 #endif
 #endif
         int motorType = MOTOR_TYPE_DEFAULT;

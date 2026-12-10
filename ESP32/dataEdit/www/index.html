@@ -390,7 +390,15 @@
 								<span>Recalibrate</span>
 							</div>
 							<div class="tCell">
-								<button id="recalibrateBtn" class="formButton" onclick="onRecalibrateClick()" title="Re-run the position zeroing routine: the carriage drives to its reference and the axis zero is re-established. Also clears a stall or belt-slip fault.">Recalibrate</button>
+								<button id="recalibrateBtn" class="formButton" onclick="onRecalibrateClick()" title="Re-run the motor calibration: sensor direction, pole pair check and zero electrical angle. Works from either end of the rail. Re-homes afterwards. Use this if calibration failed at boot.">Recalibrate</button>
+							</div>
+						</div>
+						<div class="tRow BLDCOnly hidden">
+							<div class="tCell">
+								<span>Re-home</span>
+							</div>
+							<div class="tCell">
+								<button id="rehomeBtn" class="formButton" onclick="onRehomeClick()" title="Re-run the position zeroing routine: the carriage drives to its reference and the axis zero is re-established. Also clears a stall.">Re-home</button>
 							</div>
 						</div>
 						<div class="tRow BLDCOnly hidden">

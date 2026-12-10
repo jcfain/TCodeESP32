@@ -395,6 +395,22 @@ void setup()
 {
 	Serial.begin(115200);
 	Serial.println("BOOT: setup entered");
+	// All log output (Serial + web UI) and motor-status persistence runs on a
+	// task on the core the motor task does not use, so logging can never stall
+	// motor control (LogHandler.h).
+	{
+		const BaseType_t ioCore = (portNUM_PROCESSORS > 1) ? (MOTOR_TASK_CORE == 0 ? 1 : 0) : 0;
+		if (!LogHandler::startDrainTask(ioCore))
+			Serial.println("BOOT: log drain task failed to start; logging synchronously");
+		LogHandler::setStatusSink([](const char *name, const char *line)
+			{
+				SettingsFactory *factory = SettingsFactory::getInstance();
+				if (line)
+					factory->addMotorStatus(name, line);
+				else
+					factory->resetMotorStatus();
+			});
+	}
 	Serial.println();
 	LogHandler::setLogLevel(LogLevel::DEBUG);
 	LogHandler::info(Tags::Main, "Firmware version: %s", FIRMWARE_VERSION_NAME);

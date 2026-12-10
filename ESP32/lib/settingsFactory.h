@@ -1117,7 +1117,7 @@ public:
         {
             setValue(DEVICE_TYPE, DeviceType::SR6);
         }
-        else if (boardType == BoardType::SSR1PCB)
+        else if (boardType == BoardType::SSR1PCB || boardType == BoardType::SSR1PCB_V2)
         {
             setValue(DEVICE_TYPE, DeviceType::SSR1);
             setValue(BLDC_MOTORA_ENCODER, BLDCEncoderType::MT6701);
@@ -1680,6 +1680,19 @@ private:
             return saveToDisk(m_pinsFileInfo);
         }
         break;
+        case BoardType::SSR1PCB_V2:
+        {
+            PinMapSSR1PCBV2 *pinMap = PinMapSSR1PCBV2::getInstance();
+            pinMap->overideDefaults();
+            // Populate doc with compile-time defaults so setValue() can find keys
+            for (const Setting &setting : m_pinsFileInfo.settings)
+                defaultToJson(&setting, m_pinsFileInfo.doc);
+            m_pinsFileInfo.initialized = true;
+            syncSSR1AndCommonPinsToDisk(pinMap);
+            loadDefaultChannelsForDeviceType();
+            return saveToDisk(m_pinsFileInfo);
+        }
+        break;
         case BoardType::SR6PCB:
         {
             PinMapSR6PCB* pinMap = PinMapSR6PCB::getInstance();
@@ -2060,29 +2073,43 @@ private:
         }
 
         // Per-board hardware-fixed pin overrides.
-        // The SR6PCB has the I2C bus hard-wired to GPIO2 (SDA) / GPIO1 (SCL)
-        // at the schematic level, so force those regardless of any stale
-        // value persisted on disk from a prior build that defaulted to the
-        // generic S3 layout (13/12). Without this override Wire.begin() ends
-        // up driving an unrelated GPIO and the I2C scan reports no devices
-        // even when peripherals are physically attached.
+        // The Millibyte PCBs have the I2C bus hard-wired at the schematic
+        // level (SR6PCB: GPIO2 SDA / GPIO1 SCL, SSR1PCB V2.0: GPIO4 SDA /
+        // GPIO5 SCL), so force those regardless of any stale value persisted
+        // on disk from a prior build that defaulted to the generic S3 layout
+        // (13/12). Without this override Wire.begin() ends up driving an
+        // unrelated GPIO and the I2C scan reports no devices even when
+        // peripherals are physically attached.
         if (m_currentPinMap)
         {
             BoardType boardType;
             getValue(BOARD_TYPE_SETTING, boardType);
+            const char *fixedBoardName = nullptr;
+            int8_t fixedSda = -1;
+            int8_t fixedScl = -1;
             if (boardType == BoardType::SR6PCB)
             {
-                if (m_currentPinMap->i2cSda() != 2 || m_currentPinMap->i2cScl() != 1)
-                {
-                    LogHandler::warning(Tags::SettingsFactory,
-                        "SR6PCB I2C pins were %d/%d, forcing to schematic-fixed 2/1",
-                        (int)m_currentPinMap->i2cSda(), (int)m_currentPinMap->i2cScl());
-                    m_currentPinMap->setI2cSda(2);
-                    m_currentPinMap->setI2cScl(1);
-                    setValue(I2C_SDA_PIN, (int8_t)2);
-                    setValue(I2C_SCL_PIN, (int8_t)1);
-                    saveToDisk(m_pinsFileInfo);
-                }
+                fixedBoardName = "SR6PCB";
+                fixedSda = 2;
+                fixedScl = 1;
+            }
+            else if (boardType == BoardType::SSR1PCB_V2)
+            {
+                fixedBoardName = "SSR1PCB V2.0";
+                fixedSda = 4;
+                fixedScl = 5;
+            }
+            if (fixedBoardName && (m_currentPinMap->i2cSda() != fixedSda || m_currentPinMap->i2cScl() != fixedScl))
+            {
+                LogHandler::warning(Tags::SettingsFactory,
+                    "%s I2C pins were %d/%d, forcing to schematic-fixed %d/%d",
+                    fixedBoardName, (int)m_currentPinMap->i2cSda(), (int)m_currentPinMap->i2cScl(),
+                    (int)fixedSda, (int)fixedScl);
+                m_currentPinMap->setI2cSda(fixedSda);
+                m_currentPinMap->setI2cScl(fixedScl);
+                setValue(I2C_SDA_PIN, fixedSda);
+                setValue(I2C_SCL_PIN, fixedScl);
+                saveToDisk(m_pinsFileInfo);
             }
         }
     }
@@ -2429,7 +2456,7 @@ private:
 #endif
     }
 
-    void syncSSR1AndCommonPinsToDisk(const PinMapSSR1PCB* pinMap)
+    void syncSSR1AndCommonPinsToDisk(const PinMapSSR* pinMap)
     {
         if (!m_pinsFileInfo.initialized)
         {

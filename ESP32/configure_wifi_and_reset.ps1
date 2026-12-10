@@ -22,30 +22,57 @@ function Get-AutoPort {
         throw "No serial ports found."
     }
 
-    $preferred = @()
+    # USB ids that can be a TCode controller, best first: Espressif native
+    # USB-serial/JTAG (SR6PCB, SSR1PCB V2), then the USB-UART bridges on dev
+    # boards and the SSR1PCB V1. Anything else (a headset, another vendor's
+    # dev board) is ignored rather than guessed at.
+    $knownIds = @(
+        "303A:1001", "303A:0002",                         # Espressif USB JTAG/serial, USB CDC
+        "10C4:EA60", "10C4:EA70",                         # Silicon Labs CP210x
+        "1A86:7523", "1A86:55D4",                         # WCH CH340 / CH9102
+        "0403:6001", "0403:6010", "0403:6014", "0403:6015" # FTDI
+    )
+
+    $found = @()
     try {
         $deviceRows = Get-CimInstance Win32_PnPEntity | Where-Object { $_.Name -match "\(COM\d+\)" }
         foreach ($row in $deviceRows) {
-            if ($row.Name -match "\((COM\d+)\)") {
-                $com = $Matches[1]
-                if (
-                    $row.Name -match "ESP32|USB|UART|CP210|CH340|CH910|Silicon Labs|FTDI" -and
-                    $available -contains $com
-                ) {
-                    $preferred += $com
-                }
+            if ($row.Name -notmatch "\((COM\d+)\)") { continue }
+            $com = $Matches[1]
+            if ($available -notcontains $com) { continue }
+            $id = ""
+            if ($row.PNPDeviceID -match "VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})") {
+                $id = ("{0}:{1}" -f $Matches[1], $Matches[2]).ToUpper()
             }
+            $rank = [array]::IndexOf($knownIds, $id)
+            if ($rank -lt 0) {
+                Write-Host "Ignoring $com ($($row.Name)): not an ESP32 serial interface"
+                continue
+            }
+            $found += [pscustomobject]@{ Rank = $rank; Port = $com; Name = $row.Name; Id = $id }
         }
     }
     catch {
-        # Fallback to first port when CIM query is unavailable.
+        Write-Warning "Could not query USB ids ($_); falling back to the first serial port ($($available[0]))."
+        return $available[0]
     }
 
-    if ($preferred.Count -gt 0) {
-        return $preferred[0]
+    if ($found.Count -eq 0) {
+        throw "No ESP32 serial port found among: $($available -join ', '). Pass -Port explicitly."
     }
-
-    return $available[0]
+    $found = @($found | Sort-Object Rank, Port)
+    $best = $found[0]
+    $ties = @($found | Where-Object { $_.Rank -eq $best.Rank })
+    if ($ties.Count -gt 1) {
+        $list = ($ties | ForEach-Object { "$($_.Port) $($_.Name)" }) -join '; '
+        throw "More than one ESP32 board is connected ($list). Pass -Port explicitly."
+    }
+    if ($found.Count -gt 1) {
+        $others = ($found | Select-Object -Skip 1 | ForEach-Object { "$($_.Port) $($_.Name)" }) -join '; '
+        Write-Host "Other ESP32-class ports present (lower priority): $others"
+    }
+    Write-Host "Detected $($best.Port): $($best.Name) [$($best.Id)]"
+    return $best.Port
 }
 
 if (-not $Port) {

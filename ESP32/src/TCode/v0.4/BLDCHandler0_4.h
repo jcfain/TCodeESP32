@@ -27,6 +27,12 @@
 #include "MotorHandler0_4.h"
 #include "logging/TagHandler.h"
 #include "settingsFactory.h"
+#include "MT6701SSIChecked.h"
+#include "EncoderTracker.h"
+#include "BLDCAlignment.h"
+#include "MotorDriverFault.h"
+
+#define ENCODER_HEALTH_PERIOD_MS 30000
 
 // Control constants
 // (a.k.a. magic numbers for Eve)
@@ -98,7 +104,8 @@ public:
             if (pinMap->chipSelect() > -1)
             {
                 LogHandler::info(Tags::Motor, "Setup BLDC motor on MT6701 chip select pin: %d", pinMap->chipSelect());
-                sensorMT6701 = new MagneticSensorMT6701SSI(pinMap->chipSelect());
+                m_mt6701 = new MT6701SSIChecked(pinMap->chipSelect());
+                sensorMT6701 = m_mt6701;
             }
             else
             {
@@ -137,6 +144,15 @@ public:
                 return;
             }
         }
+#if CONFIG_IDF_TARGET_ESP32S3
+        // SSR1PCB V2.0 wires the MS8313's nRESET/nSLEEP/nFAULT to the ESP: clear a fault
+        // latched in an earlier session (it survives a soft reset) before using the driver.
+        if (pinMap->boardType() == BoardType::SSR1PCB_V2)
+        {
+            m_driverFault.begin(PinMapSSR1PCBV2::DRIVER_NRESET_PIN, PinMapSSR1PCBV2::DRIVER_NSLEEP_PIN, PinMapSSR1PCBV2::DRIVER_NFAULT_PIN);
+            m_driverFault.reset("boot");
+        }
+#endif
         // BLDC motor & driver instance
         motorA = new BLDCMotor(11, 11.1);
         // BLDCDriver3PWM driver = BLDCDriver3PWM(pwmA, pwmB, pwmC, Enable(optional));
@@ -232,7 +248,7 @@ public:
         motorA->init();
         // Route SimpleFOC monitor/debug output to the web UI motor status
         // (debug info DEBUG_INFO_MOTOR_STATE) and the log instead of raw Serial.
-        m_settingsFactory->resetMotorStatus();
+        LogHandler::clearStatus();
         motorA->useMonitoring(m_motorAStatus);
         SimpleFOCDebug::enable(&m_motorStatus);
 
@@ -249,36 +265,36 @@ public:
             motorA->zero_electric_angle = zeroElecAngle; // rad
         }
 
-        if (motorA->initFOC())
+        // Detect the sensor direction ourselves so calibration also works with the
+        // carriage against either end stop: SimpleFOC's sweep, retried in the
+        // opposite order if the first fails (BLDCAlignment.h).
+        bool aligned = true;
+        if (!paramsKnown)
+            aligned = BLDCAlignment::alignFromAnyPosition(motorA, activeSensor(), m_motorStatus);
+
+        if (aligned && motorA->initFOC())
         {
             LogHandler::info(Tags::Motor, "FOC init success!");
         }
         else
         {
-            LogHandler::error(Tags::Motor, "FOC init failed!");
+            LogHandler::error(Tags::Motor, aligned ? "FOC init failed!" : "FOC init skipped: sensor alignment failed");
+            motorA->disable();
             // return;
             m_initFailed = true;
         }
         LogHandler::info(Tags::Motor, "BLDC_MotorA_ZeroElecAngle %f", motorA->zero_electric_angle);
+        LogHandler::info(Tags::Motor, "Sensor direction %s; position loop uses the direction-normalized angle",
+                         motorA->sensor_direction == Direction::CCW ? "CCW" : motorA->sensor_direction == Direction::CW ? "CW" : "UNKNOWN");
 
         // link the motor to the sensor
-        if (sensorMT6701)
         {
-            sensorMT6701->update();
-            zeroAngle = sensorMT6701->getAngle();
-            LogHandler::debug(Tags::Motor, "MT6701 zeroAngle: %f", zeroAngle);
-        }
-        else if (sensorPWM)
-        {
-            sensorPWM->update();
-            zeroAngle = sensorPWM->getAngle();
-            LogHandler::debug(Tags::Motor, "PWM zeroAngle: %f", zeroAngle);
-        }
-        else
-        {
-            sensorSPI->update();
-            zeroAngle = sensorSPI->getAngle();
-            LogHandler::debug(Tags::Motor, "SPI zeroAngle: %f", zeroAngle);
+            // Multi-turn tracking is owned by m_tracker from here on (EncoderTracker.h).
+            Sensor *sensor = activeSensor();
+            sensor->update();
+            m_tracker.reset(driveMechanicalAngle(sensor), micros());
+            zeroAngle = m_tracker.angle();
+            LogHandler::debug(Tags::Motor, "Encoder zeroAngle: %f", zeroAngle);
         }
 
         setupCommon();
@@ -310,18 +326,59 @@ public:
     }
 
     /**
-     * Re-run the homing routine that establishes zeroAngle. Also the recovery
-     * path out of a stall: that leaves the driver disabled and the axis zero
-     * untrustworthy, which is exactly what homing fixes.
+     * Re-run the FOC calibration: sensor direction and pole pair check
+     * (BLDCAlignment, either sweep order, so it works at an end stop) and the
+     * zero electrical angle (initFOC), ignoring any stored parameters. Then
+     * re-home. This is also the way out of a failed calibration at boot, which
+     * leaves m_initFailed set and the motor disabled.
      */
     void recalibrate() override
     {
-        if (m_initFailed)
+        if (!motorA || !(sensorMT6701 || sensorPWM || sensorSPI))
         {
-            LogHandler::error(Tags::Motor, "Recalibrate ignored: motor setup failed");
+            LogHandler::error(Tags::Motor, "Recalibrate ignored: motor hardware was never set up (check the pin settings)");
             return;
         }
-        LogHandler::info(Tags::Motor, "Recalibrate: restarting position zeroing routine");
+        LogHandler::info(Tags::Motor, "Recalibrate: re-running FOC calibration");
+        LogHandler::clearStatus();
+        m_initFailed = true; // until calibration succeeds, execute() stays idle
+        m_driverFault.reset("recalibrate");
+        motorA->enable();
+        motorA->sensor_direction = Direction::UNKNOWN;
+        motorA->zero_electric_angle = NOT_SET;
+        const bool aligned = BLDCAlignment::alignFromAnyPosition(motorA, activeSensor(), m_motorStatus);
+        if (!aligned || !motorA->initFOC())
+        {
+            LogHandler::error(Tags::Motor, aligned ? "Recalibrate: FOC init failed" : "Recalibrate: sensor alignment failed");
+            motorA->disable();
+            return;
+        }
+        LogHandler::info(Tags::Motor, "Recalibrate: FOC init success, zero elec angle %f, sensor direction %s",
+                         motorA->zero_electric_angle, motorA->sensor_direction == Direction::CCW ? "CCW" : "CW");
+        m_initFailed = false;
+        // The direction may have changed: restart multi-turn tracking in the new frame.
+        Sensor *sensor = activeSensor();
+        sensor->update();
+        m_tracker.reset(driveMechanicalAngle(sensor), micros());
+        zeroAngle = m_tracker.angle();
+        rehome();
+    }
+
+    /**
+     * Re-run the homing routine that finds the endpoint and establishes
+     * zeroAngle. Also the recovery path out of a stall: that leaves the driver
+     * disabled and the axis zero untrustworthy, which is exactly what homing
+     * fixes.
+     */
+    void rehome() override
+    {
+        if (m_initFailed)
+        {
+            LogHandler::error(Tags::Motor, "Re-home ignored: motor is not calibrated, run Recalibrate first");
+            return;
+        }
+        LogHandler::info(Tags::Motor, "Re-home: restarting position zeroing routine");
+        m_driverFault.reset("re-home");
         motorA->enable();
         m_stalled = false;
         m_stallPinsKilled = false;
@@ -352,6 +409,7 @@ public:
             }
             return;
         }
+        m_driverFault.poll();
         if (!startTime)
         {
             // Record start time
@@ -371,25 +429,24 @@ public:
         }
         // LogHandler::verbose(Tags::Motor, "xLin: %ld", xLin);
 
-        // Update sensor position
-        float angle;
-        if (sensorMT6701)
+        // Update sensor position. Multi-turn tracking is done here rather than
+        // by SimpleFOC (see EncoderTracker.h); the hint lets a long loop gap be
+        // reconciled against where the carriage was being commanded.
+        const uint32_t nowUs = micros();
+        Sensor *sensor = activeSensor();
+        sensor->update();
+        const bool freshSample = m_mt6701 ? m_mt6701->lastReadOk() : true;
+        // Loop gaps are bridged by velocity dead-reckoning only. The commanded
+        // position is not a usable hint: during fast strokes the carriage lags the
+        // command by more than half a pulley turn, and reconciling against it added
+        // or removed whole turns (60 mm) after each gap.
+        float angle = m_tracker.update(driveMechanicalAngle(sensor), freshSample, nowUs, 0.0f, false);
+        EncoderTracker::GapReport gap;
+        if (m_tracker.takeGapReport(gap))
         {
-            sensorMT6701->update();
-            angle = sensorMT6701->getAngle();
-            // LogHandler::verbose(Tags::Motor, "update MT6701 angle: %f", angle);
-        }
-        else if (sensorPWM)
-        {
-            sensorPWM->update();
-            angle = sensorPWM->getAngle();
-            // LogHandler::verbose(Tags::Motor, "update PWM angle: %f", angle);
-        }
-        else
-        {
-            sensorSPI->update();
-            angle = sensorSPI->getAngle();
-            // LogHandler::verbose(Tags::Motor, "update SPI angle: %f", angle);
+            LogHandler::warning(Tags::Motor, "Encoder: control loop stalled %lu ms, shaft moved %.2f turns, turn count adjusted by %ld (%s)",
+                                (unsigned long)(gap.gapUs / 1000), gap.movedTurns, (long)gap.turnsAdjusted,
+                                gap.usedHint ? "against commanded position" : "dead-reckoned");
         }
         // Determine the linear position of the receiver in (0-10000)
         xPosition = (angle - zeroAngle) * ANG_TO_POS;
@@ -473,7 +530,13 @@ public:
                 }
                 else if (millis() - m_stallStartMs > STALL_TIMEOUT_MS)
                 {
-                    LogHandler::error(Tags::Motor, "Motor stalled - encoder not responding. Disabling motor.");
+                    LogHandler::error(Tags::Motor,
+                                      "Motor stalled: encoder moved < %.2f rad in %d ms while %.0f from target (position %.0f, command %d), voltage %.2f; "
+                                      "encoder %lu bad frames / %lu reads, status 0x%x; driver nFAULT %s. Disabling motor.",
+                                      STALL_ANGLE_THRESHOLD, STALL_TIMEOUT_MS, posError, xPosition, xLin, motorVoltage,
+                                      (unsigned long)(m_mt6701 ? m_mt6701->badFrames() : 0), (unsigned long)(m_mt6701 ? m_mt6701->reads() : 0),
+                                      (unsigned)(m_mt6701 ? m_mt6701->lastStatus() : 0), m_driverFault.faultState());
+                    m_motorStatus.printf("Stalled %.0f from target, driver nFAULT %s\n", posError, m_driverFault.faultState());
                     m_stalled = true;
                     return;
                 }
@@ -488,6 +551,9 @@ public:
 
         // Motion control function
         motorA->move(motorVoltage);
+
+        if (!bootmode)
+            reportEncoderHealth(millis());
 
         if (LogHandler::getLogLevel() == LogLevel::VERBOSE)
         {
@@ -547,7 +613,7 @@ private:
             if (!m_len)
                 return;
             m_line[m_len] = '\0';
-            SettingsFactory::getInstance()->addMotorStatus(m_name, m_line);
+            LogHandler::postStatus(m_name, m_line); // persisted on the log drain task, not here
             LogHandler::info(Tags::Motor, "[%s] %s", m_name, m_line);
             m_len = 0;
         }
@@ -567,7 +633,14 @@ private:
     // If a value is not entered it will perform a quick operation on startup to estimate this.
     // This will be displayed in the serial monitor each time the device starts up.
     // If the device is noticably faster in one direction the angle is out of alignment, try increasing or decreasing it by small increments (eg +/- 0.1).
-    Direction MotorA_SensorDirection = Direction::CW; // Do not change. If the motor is showing CCW rotate the motor connector 180 degrees to reverse the motor.
+    // Direction assumed when the FOC parameters are loaded from settings instead of
+    // being detected by initFOC() (BLDC_MotorA_ParametersKnown). The position loop
+    // normalizes the encoder by motorA->sensor_direction (see driveMechanicalAngle),
+    // so a unit that aligns as CCW no longer runs away; only use the known-parameter
+    // path on units that aligned as CW, since the stored zero electric angle was
+    // measured with that direction. If homing drives to the TOP stop instead of the
+    // bottom, the phase order is reversed: rotate the motor connector 180 degrees.
+    Direction MotorA_SensorDirection = Direction::CW;
 
     // BLDC motor & driver instance
     BLDCMotor *motorA;
@@ -599,6 +672,71 @@ private:
     int counter = 0;
 
     // Derived constants
+    // Encoder integrity: CRC-checked reads and handler-owned multi-turn tracking.
+    MT6701SSIChecked *m_mt6701 = 0;
+    MotorDriverFault m_driverFault; // SSR1PCB V2.0 only; no-op elsewhere
+    EncoderTracker m_tracker;
+    uint32_t m_lastHealthMs = 0;
+    uint32_t m_healthBadFrames = 0;
+    uint32_t m_healthGaps = 0;
+    uint32_t m_healthReconciled = 0;
+
+    Sensor *activeSensor()
+    {
+        if (sensorMT6701)
+            return sensorMT6701;
+        if (sensorPWM)
+            return sensorPWM;
+        return sensorSPI;
+    }
+
+    // Mechanical angle in [0, 2pi) in the direction the motor drives.
+    //
+    // SimpleFOC rotates the rotor so that sensor_direction * rawAngle increases
+    // for positive voltage, and normalizes its own shaft_angle the same way. This
+    // handler tracks the sensor itself (EncoderTracker) instead of using
+    // shaft_angle, so it must apply the same normalization: the position loop is
+    // only negative feedback if the tracked angle grows with positive voltage.
+    // On a unit whose encoder reads the other way (initFOC reports
+    // "sensor_direction==CCW") the raw angle shrinks as the carriage rises, the
+    // error grows with motion, and the carriage runs to the top stop until the
+    // stall detector disables the motor. Mirroring the angle here fixes that
+    // without touching the connector. UNKNOWN is treated as CW.
+    float driveMechanicalAngle(Sensor *sensor)
+    {
+        float a = sensor->getMechanicalAngle();
+        if (motorA->sensor_direction == Direction::CCW)
+        {
+            a = (float)TWO_PI - a;
+            if (a >= (float)TWO_PI)
+                a -= (float)TWO_PI;
+        }
+        return a;
+    }
+
+    // Periodic one-line summary so a walking zero can be attributed: bad
+    // encoder frames, stalled loop iterations and turn reconciliations.
+    void reportEncoderHealth(uint32_t nowMs)
+    {
+        if (nowMs - m_lastHealthMs < ENCODER_HEALTH_PERIOD_MS)
+            return;
+        m_lastHealthMs = nowMs;
+        const uint32_t bad = m_mt6701 ? m_mt6701->badFrames() : 0;
+        const uint32_t reads = m_mt6701 ? m_mt6701->reads() : 0;
+        const uint32_t statusFrames = m_mt6701 ? m_mt6701->statusFrames() : 0;
+        const bool changed = bad != m_healthBadFrames || m_tracker.gapEvents() != m_healthGaps ||
+                             m_tracker.reconciled() != m_healthReconciled;
+        m_healthBadFrames = bad;
+        m_healthGaps = m_tracker.gapEvents();
+        m_healthReconciled = m_tracker.reconciled();
+        if (!changed)
+            return;
+        LogHandler::info(Tags::Motor,
+                         "Encoder health: %lu bad frames / %lu reads, %lu status flags, %lu loop gaps (max %lu ms), %lu turn reconciliations",
+                         (unsigned long)bad, (unsigned long)reads, (unsigned long)statusFrames,
+                         (unsigned long)m_tracker.gapEvents(), (unsigned long)(m_tracker.maxGapUs() / 1000), (unsigned long)m_tracker.reconciled());
+    }
+
     float ANG_TO_POS;           // Number to convert a motor angle to a 0-10000 axis position
     float TOP_START_OFFSET;     // Angle turned by pulley for a full stroke
     float ENDSTOP_START_OFFSET; // Offset angle from bottom endstop on startup (rad)

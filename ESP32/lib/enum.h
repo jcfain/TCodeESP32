@@ -122,12 +122,13 @@ enum class BoardType: int
     DEVKIT_C5,
     DEVKIT_C6,
     DEVKIT_E22,
+    SSR1PCB_V2, // SSR1PCB V2.0: ESP32-S3-WROOM-1, MS8313 3-phase driver, MT6701 SSI encoder
     MAX
 };
 #ifdef MOTOR_TYPE_BLDC
-#define BOARD_TYPES_HELP "Sets system board type and changes the default pinout.\nValid values are: DEVKIT=0, ZERO=1, SSR1PCB=5"
+#define BOARD_TYPES_HELP "Sets system board type and changes the default pinout.\nValid values are: DEVKIT=0, ZERO=1, N8R8=2, SSR1PCB=5, SSR1PCB_V2=10"
 #else
-#define BOARD_TYPES_HELP "Sets system board type and changes the default pinout.\nValid values are: DEVKIT=0, ZERO=1, N8R8=2, SR6MB=3, InControl=4, SR6PCB=6, DEVKITC6=7, DEVKITC61=8"
+#define BOARD_TYPES_HELP "Sets system board type and changes the default pinout.\nValid values are: DEVKIT=0, ZERO=1, N8R8=2, SR6MB=3, InControl=4, SSR1PCB=5, SR6PCB=6, DEVKITC6=7, DEVKITC61=8, SSR1PCB_V2=10"
 #endif
 
 enum class MotorType: int

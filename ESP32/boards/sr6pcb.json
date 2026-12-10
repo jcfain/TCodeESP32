@@ -43,6 +43,7 @@
     ],
     "name": "SR6PCB",
     "upload": {
+    "after_reset": "watchdog-reset",
     "flash_size": "8MB",
     "maximum_ram_size": 327680,
     "maximum_size": 8388608,

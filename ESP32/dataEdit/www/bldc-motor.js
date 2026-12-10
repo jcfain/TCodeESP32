@@ -24,9 +24,9 @@ BLDCMotor = {
     setup() {
         var encoderEl = document.getElementById("BLDC_Encoder");
         encoderEl.value = userSettings["BLDC_Encoder"];
-        // SSR1PCB always ships with an MT6701 SSI encoder; lock the dropdown
-        // to that selection (BLDCEncoderType::MT6701 = 1).
-        if (typeof isBoardType === "function" && isBoardType(BoardType.SSR1PCB)) {
+        // SSR1PCB (V1 and V2.0) always ships with an MT6701 SSI encoder; lock
+        // the dropdown to that selection (BLDCEncoderType::MT6701 = 1).
+        if (typeof isSSR1PCBBoard === "function" && isSSR1PCBBoard()) {
             encoderEl.value = 1; // MT6701 SSI
             encoderEl.disabled = true;
             encoderEl.title = "SSR1PCB ships with an MT6701 SSI encoder; this is fixed.";

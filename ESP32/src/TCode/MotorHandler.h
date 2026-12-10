@@ -82,10 +82,17 @@ public:
     }
 
     /**
-     * Re-run the position zeroing / homing routine. Only motors that have a
-     * home to find implement it; the default is a no-op so servo handlers do
-     * not need to care. Called from the motor task via serviceRecalibrate()
-     * because it touches the driver and the control loop state.
+     * Re-run the position zeroing / homing routine (find the endpoint and
+     * re-zero). Only motors that have a home to find implement it; the default
+     * is a no-op so servo handlers do not need to care. Called from the motor
+     * task via serviceRecalibrate() because it touches the driver and the
+     * control loop state.
+     */
+    virtual void rehome() {}
+
+    /**
+     * Re-run the motor/encoder calibration (FOC sensor direction, pole pair
+     * check and zero electrical angle), then re-home. Default no-op.
      */
     virtual void recalibrate() {}
 
@@ -111,9 +118,13 @@ public:
     }
 
     /**
-     * Request a re-home. Safe to call from any task; the routine itself runs
-     * on the motor task at the top of its next loop.
+     * Request a re-home or a full recalibration. Safe to call from any task;
+     * the routine itself runs on the motor task at the top of its next loop.
      */
+    static void requestRehome()
+    {
+        s_rehomeRequested = true;
+    }
     static void requestRecalibrate()
     {
         s_recalibrateRequested = true;
@@ -122,9 +133,19 @@ public:
     /** Called by the motor task each loop iteration. */
     void serviceRecalibrate()
     {
-        if (!s_recalibrateRequested) return;
-        s_recalibrateRequested = false;
-        recalibrate();
+        if (s_recalibrateRequested)
+        {
+            // A recalibration ends with a re-home, so it covers both requests.
+            s_recalibrateRequested = false;
+            s_rehomeRequested = false;
+            recalibrate();
+            return;
+        }
+        if (s_rehomeRequested)
+        {
+            s_rehomeRequested = false;
+            rehome();
+        }
     }
 
     /**
@@ -137,6 +158,7 @@ public:
 protected:
     static volatile bool s_reapplyRequested;
     static volatile bool s_recalibrateRequested;
+    static volatile bool s_rehomeRequested;
     static volatile bool s_identifyActive;
     static MotorHandler* s_active;
 
@@ -230,5 +252,6 @@ protected:
 // Static member definitions (header-only class -> use inline storage).
 inline volatile bool MotorHandler::s_reapplyRequested = false;
 inline volatile bool MotorHandler::s_recalibrateRequested = false;
+inline volatile bool MotorHandler::s_rehomeRequested = false;
 inline volatile bool MotorHandler::s_identifyActive = false;
 inline MotorHandler* MotorHandler::s_active = nullptr;
