@@ -289,6 +289,15 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Release notes live in .github/release-notes/<tag>.md (optional).
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/release-notes
+      - name: Pick release notes
+        id: notes
+        run: |
+          f=".github/release-notes/${GITHUB_REF_NAME}.md"
+          if [ -f "$f" ]; then echo "path=$f" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -301,3 +310,4 @@ jobs:
         with:
           files: release/*
           fail_on_unmatched_files: true
+          body_path: ${{ steps.notes.outputs.path }}
