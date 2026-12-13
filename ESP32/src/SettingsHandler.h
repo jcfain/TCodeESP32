@@ -259,6 +259,11 @@ public:
         N8R8["name"] = "S3 N8R8";
         N8R8["value"] = (uint8_t)BoardType::N8R8;
     #endif
+    #ifdef MOTOR_TYPE_BLDC
+        JsonObject SSR1PCB_V2 = boardTypes.add<JsonObject>();
+        SSR1PCB_V2["name"] = "SSR1PCB V2.0";
+        SSR1PCB_V2["value"] = (uint8_t)BoardType::SSR1PCB_V2;
+    #endif
 #elif CONFIG_IDF_TARGET_ESP32C5
     JsonObject c5Devkit = boardTypes.add<JsonObject>();
     c5Devkit["name"] = "DEVKIT C5";

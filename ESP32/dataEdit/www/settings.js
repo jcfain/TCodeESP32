@@ -84,7 +84,8 @@ let BoardType = {
     N8R8: 2,
     CRIMZZON: 3,
     ISAAC: 4,
-    SSR1PCB: 5
+    SSR1PCB: 5,
+    SSR1PCB_V2: 10
 };
 let DeviceType = {
     NONE: 0,
@@ -965,6 +966,11 @@ function isSSR1() {
 function isSSR2() {
     return systemSettings["deviceType"] == DeviceType.SSR2;
 }
+// Both SSR1 controller boards (V1 on ESP32, V2.0 on ESP32-S3) fix the device
+// type and the MT6701 encoder in hardware.
+function isSSR1PCBBoard() {
+    return isBoardType(BoardType.SSR1PCB) || isBoardType(BoardType.SSR1PCB_V2);
+}
 function isBoardType(boardType) {
     return systemSettings["boardType"] === boardType;
 }
@@ -1106,7 +1112,7 @@ function setSystemSettings()
         excludedElement.options[i].selected = systemSettings["log-exclude-tags"].indexOf(excludedElement.options[i].value) >= 0;
     }
     document.getElementById('boardType').value = systemSettings["boardType"];
-    const isSSR1PCB = isBoardType(BoardType.SSR1PCB);
+    const isSSR1PCB = isSSR1PCBBoard();
     const deviceTypeElement = document.getElementById("deviceType");
 	deviceTypeElement.value = systemSettings["deviceType"];
     deviceTypeElement.disabled = isBoardType(BoardType.CRIMZZON) || isBoardType(BoardType.ISAAC) || isSSR1PCB;
@@ -1283,7 +1289,7 @@ function setUserSettings()
     {
         const encoderTypeElement = document.getElementById("BLDC_Encoder");
         encoderTypeElement.value = userSettings["BLDC_Encoder"];
-        const isSSR1PCB = isBoardType(BoardType.SSR1PCB);
+        const isSSR1PCB = isSSR1PCBBoard();
         encoderTypeElement.disabled = isSSR1PCB;
         if(userSettings.BLDC_Encoder == BLDCEncoderType.NONE) {
             encoderTypeElement.classList.add("pulse-yellow");
@@ -2172,7 +2178,7 @@ function setBoardType() {
     var element = document.getElementById('boardType');
     if(confirm("This will reset the current pinout to default and you will need to restart the device. Continue?")) {
         systemSettings["boardType"] = parseInt(element.value);
-        const isSSR1PCB = isBoardType(BoardType.SSR1PCB);
+        const isSSR1PCB = isSSR1PCBBoard();
         document.getElementById("deviceType").disabled = isBoardType(BoardType.CRIMZZON) || isBoardType(BoardType.ISAAC) || isSSR1PCB;
         document.getElementById("BLDC_Encoder").disabled = isSSR1PCB;
         postBoardType(systemSettings["boardType"]);

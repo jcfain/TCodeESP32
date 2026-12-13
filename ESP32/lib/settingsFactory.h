@@ -1078,7 +1078,7 @@ public:
         {
             setValue(DEVICE_TYPE, DeviceType::SR6);
         } 
-        else if(boardType == BoardType::SSR1PCB) 
+        else if(boardType == BoardType::SSR1PCB || boardType == BoardType::SSR1PCB_V2) 
         {
             setValue(DEVICE_TYPE, DeviceType::SSR1);
             setValue(BLDC_MOTORA_ENCODER, BLDCEncoderType::MT6701);
@@ -1762,6 +1762,15 @@ private:
             break;
             case BoardType::SSR1PCB: {
                 PinMapSSR1PCB* pinMap = PinMapSSR1PCB::getInstance();
+                pinMap->overideDefaults();
+                m_pinsFileInfo.initialized = true;
+                syncSSRAndCommonPinsToDisk(pinMap);
+                loadDefaultChannelsForDeviceType();
+                return saveToDisk(m_pinsFileInfo);
+            }
+            break;
+            case BoardType::SSR1PCB_V2: {
+                PinMapSSR1PCBV2* pinMap = PinMapSSR1PCBV2::getInstance();
                 pinMap->overideDefaults();
                 m_pinsFileInfo.initialized = true;
                 syncSSRAndCommonPinsToDisk(pinMap);
