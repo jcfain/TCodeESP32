@@ -543,6 +543,11 @@ function initWebSocket() {
                 clearTimeout(serverPollingTimeOut);
                 serverPollingTimeOut = null;
             }
+            // Subscriptions do not survive reconnects, so re-subscribe when
+            // the persisted setting is on.
+            if(systemSettings && systemSettings["websocketLoggingEnabled"]) {
+                sendWebSocketLoggingSubscription(true);
+            }
 		};
 		websocket.onclose = function (event) {
 			logdebug("Websocket DISCONNECTED");
@@ -1101,7 +1106,7 @@ function setSystemSettings()
     toggleDeviceOptions(systemSettings["deviceType"]);
     
     document.getElementById('logLevel').value = systemSettings["logLevel"];
-    // document.getElementById('websocketLoggingEnabled').checked = systemSettings["websocketLoggingEnabled"];// Removed due to instability in ESP32 S
+    document.getElementById('websocketLoggingEnabled').checked = systemSettings["websocketLoggingEnabled"];
 
     var includedElement = document.getElementById('log-include-tags');
     for (var i = 0; i < includedElement.options.length; i++) {
@@ -1768,16 +1773,28 @@ function sendDeviceHome() {
 
 function startWebSocketLogging(element) {
     if(element.checked && !confirm(
-        `This feature is experimental. It uses up ram and may cause issues. 
-If enabled, make sure to disable before normal use. Due to resource constraints,
-Verbose messages are not included.
+        `This streams firmware logs to the web client over the websocket.
+Logs are only sent to clients that subscribe, so leaving this off costs
+nothing, but streaming adds network traffic while enabled.
+Make sure to disable before normal use.
 Continue?
 `)) {
         element.checked = false;
         return;
     }
-    toggleDebugLoggingText(debugEnabled || element.checked);
+    // Note: the old toggleDebugLoggingText() call was removed with the
+    // backend log buffer (41ebf8a) - its loggingTextRow element no longer
+    // exists. Incoming log commands are rendered by the onmessage handler.
     updateSetting(element.id, SettingType.Boolean, element.checked, "/systemSettings.json");
+    sendWebSocketLoggingSubscription(element.checked);
+}
+
+/// Tells the firmware to start/stop streaming logs to THIS client only.
+/// Clients that never subscribe (e.g. the Voxta module) never receive logs.
+function sendWebSocketLoggingSubscription(enabled) {
+    if(websocket && websocket.readyState === WebSocket.OPEN) {
+        websocket.send(JSON.stringify({command: "subscribeLogs", message: enabled}));
+    }
 }
 
 function onSendTCodeCommand() {

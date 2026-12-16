@@ -1301,15 +1301,14 @@
 								<span id="loggingHelpText">Hint: Use the command #help for a list of comands</span>
 							</div>
 						</div>
-						<!-- Removed due to instability in ESP32 S -->
-						<!-- <div class="tRow "> 
+						<div class="tRow ">
 							<div class="tCell">
-								<span title="Sends backend logging to web client, Warning this will use more ram and could cause issues!">Enable backend logging</span> 
+								<span title="Sends backend logging to THIS web client over the websocket. Only subscribed clients receive logs, so other clients (e.g. the Voxta module) never see them. Streaming adds network traffic while enabled.">Enable backend logging</span> 
 							</div>
 							<div class="tCell">
 								<input id="websocketLoggingEnabled" type="checkbox" onclick="startWebSocketLogging(this)"></input>
 							</div>
-						</div> -->
+						</div>
 						<div class="tRow ">
 							<div class="tCell">
 								<span title="Web client debug">Enable webclient debug</span> 

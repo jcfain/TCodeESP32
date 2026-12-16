@@ -26,6 +26,7 @@ SOFTWARE. */
 #include <AsyncWebSocket.h>
 #include <mutex>
 #include <list>
+#include <algorithm>
 #include "HTTP/WebSocketBase.h"
 #include "SettingsHandler.h"
 // #include "LogHandler.h"
@@ -53,8 +54,6 @@ public:
         if(m_TCodeQueue == NULL) {
             LogHandler::error(_TAG, "Error creating the tcode queue");
         }
-        if(SettingsFactory::getInstance()->getWebsocketLoggingEnabled())
-            TaskHandler::getInstance()->startWebsocketLogging(this);
         m_xMutex = xSemaphoreCreateMutex();
         isInitialized = true;
     }
@@ -85,11 +84,24 @@ public:
 
             char commandJson[commandLen + messageLen + COMMAND_PADDING];
             size_t len = compileCommand(commandJson, command, commandLen, message, messageLen);
-            if(!len)
+            if(!len) {
+                xSemaphoreGive(m_xMutex);
                 return;
+            }
             ws.textAll(commandJson, len);
             xSemaphoreGive(m_xMutex);
         }
+    }
+
+    /// Logs are delivered ONLY to clients that subscribed via the
+    /// "subscribeLogs" command. The routing logic (subscriber list,
+    /// subscription parsing, one-compile/send-to-each delivery) lives in
+    /// WebSocketBase so every implementation shares it; this override just
+    /// delegates. With no subscribers it is a single empty-list check, so
+    /// the TCode socket stays clean for clients like the Voxta module.
+    void sendLog(LogLevel level, const char* message, size_t len = MAX_WS_MESSAGE) override
+    {
+        sendLogToSubscribers(level, message, len);
     }
 
     // // Did not work last I tried it. Gave up.
@@ -144,51 +156,6 @@ public:
     //     ws.cleanupClients();
     // }
 
-    void sendLogTask(void *webSocketHandler) override
-    {
-        sendLogTaskRunning = true;
-        Serial.printf("[sendLogTask]: init\n");
-        // char lastMessage[LogHandler::internal_buffer_length];
-        LogMessage logMessage;
-        while (sendLogTaskRunning) 
-        {
-            if(ws.count() > 0) 
-            {
-                if(LogHandler::getLog(&logMessage)) 
-                {
-                    // strncpy(lastMessage, logMessage.message, LogHandler::internal_buffer_length);
-                    const char* level = "info";
-                    switch(logMessage.level)
-                    {
-                        case LogLevel::INFO:
-                            level = "info";
-                        case LogLevel::DEBUG:
-                            level = "debug";
-                        break;
-                        case LogLevel::WARNING:
-                            level = "warn";
-                        break;
-                        case LogLevel::ERROR:
-                            level = "error";
-                        break;
-                        case LogLevel::VERBOSE:
-                            level = "verbose";
-                        break;
-                        default:
-                            level = "log";
-                        break;
-                    }
-                    // multiSeq = logMessage.multipart;
-                    // Serial.printf("sending log: level: %s message: %s, multi: %i\n", level, logMessage.message, multiSeq);
-                    ((WebSocketHandler*)webSocketHandler)->sendCommand(level, strlen(level), logMessage.message, logMessage.len);
-                }
-            }
-            vTaskDelay(100/portTICK_PERIOD_MS);
-        }
-        Serial.printf("[sendLogTask]: end\n");
-        vTaskDelete(NULL);
-    }
-
     void closeAll() override
     {
         for (AsyncWebSocketClient *pClient : m_clients)
@@ -208,6 +175,25 @@ private:
     std::mutex serial_mtx;
     int m_lastSend;
 
+    /// Transport glue for the base class's shared per-client log routing:
+    /// the base stores clients as void* and calls back through here.
+    void sendToClient(void* client, const char* json, size_t len) override
+    {
+        if(client)
+            ((AsyncWebSocketClient*)client)->text(json, len);
+    }
+
+    /// Routes incoming text: per-client commands that must never touch the
+    /// TCode queue (log subscriptions) are handled by the base class,
+    /// everything else falls through to the base processing (raw TCodes
+    /// and settings commands).
+    void handleIncomingText(AsyncWebSocketClient* client, char* data)
+    {
+        if(handleLogSubscription((void*)client, data))
+            return;
+        processWebSocketTextMessage(data);
+    }
+
     void onWsEvent(AsyncWebSocket * server, AsyncWebSocketClient * client, AwsEventType type, void * arg, uint8_t *data, size_t len)
     {
         if(type == WS_EVT_CONNECT)
@@ -222,6 +208,7 @@ private:
         {
             LogHandler::debug(_TAG, "ws[%s][%u] disconnect", server->url(), client->id());
             m_clients.remove(client);
+            removeLogSubscription((void*)client);
         } 
         else if(type == WS_EVT_ERROR)
         {
@@ -261,7 +248,7 @@ private:
                 if(info->opcode == WS_TEXT) 
                 {
                     data[len] = 0;
-                    processWebSocketTextMessage((char*) data);
+                    handleIncomingText(client, (char*) data);
                 }
                 else
                     client->binary("I got your binary message");
@@ -305,7 +292,7 @@ private:
                         if(info->message_opcode == WS_TEXT) 
                         {
                             data[len] = 0;
-                            processWebSocketTextMessage((char*)data);
+                            handleIncomingText(client, (char*)data);
                         }
                         else
                             client->binary("I got your binary message");

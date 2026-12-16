@@ -3,6 +3,8 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <iomanip>
+#include <algorithm>
+#include <list>
 // #include "LogHandler.h"
 #include "BatteryHandler.h"
 #include "TCodeInterface.h"
@@ -16,7 +18,12 @@ class WebSocketBase : public TCodeInterface {
 
     virtual void sendCommand(const char* command, size_t commandLen, const char* message = 0, size_t messageLen = MAX_WS_MESSAGE) = 0;
     virtual void closeAll() = 0;
-    virtual void sendLogTask(void *webSocketHandler) = 0;
+
+    /// Sends pre-compiled JSON to a single client. Transport-specific: each
+    /// implementation maps this to its own client type (AsyncWebSocketClient,
+    /// PsychicWebSocketClient, ...). Used by the shared log routing below, so
+    /// per-client log delivery comes for free on every implementation.
+    virtual void sendToClient(void* client, const char* json, size_t len) = 0;
 
     size_t available() override
     {
@@ -48,47 +55,108 @@ class WebSocketBase : public TCodeInterface {
     {
         sendCommand("log", 4, message, len);
     }
-    void sendLog(LogLevel level, const char* message, size_t len = MAX_WS_MESSAGE) {
-
-		switch (level) 
+    /// Maps a log level to the websocket command name used to deliver it.
+    static const char* logCommandName(LogLevel level) {
+        switch (level) 
         {
-            case LogLevel::NONE:
-                sendRawLog(message, len);
-                break;
-            case LogLevel::INFO:
-                sendCommand("info", 5, message, len);
-                break;
-            case LogLevel::WARNING:
-                sendCommand("warn", 5, message, len);
-                break;
-            case LogLevel::ERROR:
-                sendCommand("error", 6, message, len);
-                break;
-            case LogLevel::VERBOSE:
-                sendCommand("verbose", 8, message, len);
-                break;
-            case LogLevel::DEBUG:
-                sendCommand("debug", 6, message, len);
-                break;
-            default:
-                break;
-		}
+            case LogLevel::NONE:    return "log";
+            case LogLevel::INFO:    return "info";
+            case LogLevel::WARNING: return "warn";
+            case LogLevel::ERROR:   return "error";
+            case LogLevel::VERBOSE: return "verbose";
+            case LogLevel::DEBUG:   return "debug";
+            default:                return nullptr;
+        }
+    }
+    /// Virtual so handlers can route logs to a subset of clients
+    /// (WebSocketHandler only sends to clients that subscribed to logs).
+    virtual void sendLog(LogLevel level, const char* message, size_t len = MAX_WS_MESSAGE) {
+        const char* command = logCommandName(level);
+        if(!command)
+            return;
+        sendCommand(command, strlen(command), message, len);
+    }
+
+    /// Per-client log routing (shared by every implementation):
+    /// - Clients that never send {"command":"subscribeLogs",...} receive no
+    ///   logs at all, and sendLog() costs a single empty-list check.
+    /// - The JSON is compiled once and delivered via sendToClient().
+    /// - Subscriptions are per connection and do not survive reconnects;
+    ///   the web UI re-subscribes on open when the setting is enabled.
+    /// NOTE: sendLog() is called from LogHandler callbacks (logCallBack),
+    /// which run while the LogHandler mutex is held and re-enter this path,
+    /// so none of these functions take m_xMutex.
+    void sendLogToSubscribers(LogLevel level, const char* message, size_t len = MAX_WS_MESSAGE) {
+        const char* command = logCommandName(level);
+        if(!command)
+            return;
+        if(m_logSubscribers.empty())
+            return;
+        size_t commandLen = strlen(command);
+        char commandJson[commandLen + len + COMMAND_PADDING];
+        size_t jsonLen = compileCommand(commandJson, command, commandLen, message, len);
+        if(!jsonLen)
+            return;
+        for (void* subscriber : m_logSubscribers)
+            sendToClient(subscriber, commandJson, jsonLen);
+    }
+
+    /// Returns true if the message was a log subscription command (and was
+    /// handled here). Implementations call this from their text-message
+    /// entry point before anything else, so subscribeLogs never touches the
+    /// TCode queue.
+    bool handleLogSubscription(void* client, const char* msg) {
+        if(strstr(msg, "\"subscribeLogs\"") == nullptr)
+            return false;
+        JsonDocument doc;
+        if(deserializeJson(doc, msg)) {
+            LogHandler::error(_TAG, "Error deserializing subscribeLogs message");
+            return true;
+        }
+        JsonObject jsonObj = doc.as<JsonObject>();
+        bool subscribe = jsonObj["message"].is<bool>() && jsonObj["message"].as<bool>();
+        setLogSubscription(client, subscribe);
+        return true;
+    }
+
+    void setLogSubscription(void* client, bool subscribe) {
+        auto subscriber = std::find(m_logSubscribers.begin(), m_logSubscribers.end(), client);
+        bool changed = false;
+        if(subscribe && subscriber == m_logSubscribers.end()) {
+            m_logSubscribers.push_back(client);
+            changed = true;
+        } else if(!subscribe && subscriber != m_logSubscribers.end()) {
+            m_logSubscribers.erase(subscriber);
+            changed = true;
+        }
+        if(changed)
+            LogHandler::debug(_TAG, "ws log subscription %s", subscribe ? "enabled" : "disabled");
+    }
+
+    void removeLogSubscription(void* client) {
+        m_logSubscribers.remove(client);
     }
 
     static void startLoggingTask(void *taskStartParameters)
     {
-        ((WebSocketBase*)taskStartParameters)->sendLogTask(taskStartParameters);
+        // Removed due to instability in ESP32 S: the queue-based log task
+        // was replaced by direct per-client delivery (sendLogToSubscribers).
+        // Kept as a no-op so TaskHandler's (commented-out) references stay valid.
     }
     static void stopLoggingTask(void *taskStartParameters)
     {
-        ((WebSocketBase*)taskStartParameters)->sendLogTaskRunning = false;
     }
 
 protected:
     QueueHandle_t m_TCodeQueue;
     SemaphoreHandle_t m_xMutex;
-    bool sendLogTaskRunning = false;
     static const int COMMAND_PADDING = 100;
+
+    /// Clients that asked to receive log messages via "subscribeLogs".
+    /// Empty by default, so log delivery costs nothing until a client
+    /// explicitly subscribes. Not guarded by m_xMutex on purpose: the
+    /// send path runs inside LogHandler callbacks (see sendLog docs).
+    std::list<void*> m_logSubscribers;
 
     size_t compileCommand(char* buf, const char* command, size_t commandLen, const char* message = 0, size_t messageLen = 0) {
         if(commandLen > MAX_WS_COMMAND || strlen(command) > MAX_WS_COMMAND) 
