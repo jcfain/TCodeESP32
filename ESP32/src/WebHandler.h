@@ -91,7 +91,11 @@ class WebHandler : public HTTPBase {
 
             server->on("/systemInfo", HTTP_GET, [](AsyncWebServerRequest *request) 
             {
-                if(SettingsHandler::restartInSecs > -1 || !SettingsHandler::initialized) {
+                // Gate on setupFinished (set only after InitHandler::init() fully
+                // returns), not SettingsHandler::initialized (which flips mid-init).
+                // Otherwise the client can fetch systemInfo during the boot window
+                // and cache a stale setupSucceeded:false, blocking all TCode sends.
+                if(SettingsHandler::restartInSecs > -1 || !SettingsHandler::setupFinished) {
                     AsyncWebServerResponse *response = request->beginResponse(200, "application/json", "{\"status\": \"restarting\"}");
                     request->send(response);
                     return;
@@ -269,7 +273,10 @@ class WebHandler : public HTTPBase {
             server->on("/ping", HTTP_POST, [this](AsyncWebServerRequest *request)
             {
                 Serial.println("Ping");
-                if(SettingsHandler::restartInSecs > -1 || !SettingsHandler::initialized) {
+                // Same gate as /systemInfo: keep reporting "restarting" until init
+                // has fully returned, so the client never reloads into a stale
+                // setupSucceeded during the boot window.
+                if(SettingsHandler::restartInSecs > -1 || !SettingsHandler::setupFinished) {
                     AsyncWebServerResponse *response = request->beginResponse(200, "application/json", "{\"status\": \"restarting\"}");
                     request->send(response);
                     return;

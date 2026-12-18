@@ -37,6 +37,8 @@ public:
         LogHandler::info(m_TAG, TCODE_DEVICE_INFO);
         // LogHandler::info(m_TAG, "Esp arduino version: %s", ESP_ARDUINO_VERSION_STR);
         LogHandler::info(m_TAG, "ESP IDF version: %s", esp_get_idf_version());
+        LogHandler::info(m_TAG, "Arduino-ESP32 core: %d.%d.%d", 
+            ESP_ARDUINO_VERSION_MAJOR, ESP_ARDUINO_VERSION_MINOR, ESP_ARDUINO_VERSION_PATCH);
         uint32_t chipId = 0;
         for (int i = 0; i < 17; i = i + 8)
         {

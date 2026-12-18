@@ -29,6 +29,10 @@
 #include "pinMap.h"
 #include "TCode0_4.h"
 #include "MotorHandler0_4.h"
+#ifdef ESP_ARDUINO3
+#include <esp32-hal-periman.h>
+#include <driver/ledc.h>
+#endif
 
 class ServoHandler0_4 : public MotorHandler0_4 {
 
@@ -207,6 +211,48 @@ public:
             return false;
         }
         
+        // === SERVO PWM DIAGNOSTIC (disabled - re-enable for perf analysis) ===
+        // Reads back the actual LEDC hardware configuration to compare between platform versions.
+        #if 0 // DIAGNOSTICS OFF
+        #ifdef ESP_ARDUINO3
+        {
+            // Use IDF API directly — ledcReadFreq has a bug where it returns 0 if duty==0
+            // Main servos are on channels 0,1,2 in group 0 (LS mode on ESP32)
+            // Print actual frequency for all 4 LS timers to find which ones are active
+            for (uint8_t t = 0; t < 4; t++) {
+                uint32_t freq = ledc_get_freq(LEDC_LOW_SPEED_MODE, (ledc_timer_t)t);
+                if (freq > 0) {
+                    LogHandler::info("ServoDiag", "LS timer %d: actualFreq=%u Hz", t, freq);
+                }
+            }
+            for (uint8_t t = 0; t < 4; t++) {
+                uint32_t freq = ledc_get_freq(LEDC_HIGH_SPEED_MODE, (ledc_timer_t)t);
+                if (freq > 0) {
+                    LogHandler::info("ServoDiag", "HS timer %d: actualFreq=%u Hz", t, freq);
+                }
+            }
+            // Also print per-man bus info for the servo pins
+            int8_t diagPins[] = {m_leftServoPin, m_rightServoPin, m_leftPitchServoPin};
+            const char* diagNames[] = {"leftServo", "rightServo", "leftPitch"};
+            for (int i = 0; i < 3; i++) {
+                if (diagPins[i] >= 0) {
+                    void* bus = perimanGetPinBus(diagPins[i], ESP32_BUS_TYPE_LEDC);
+                    if (bus != NULL) {
+                        ledc_channel_handle_t *h = (ledc_channel_handle_t *)bus;
+                        LogHandler::info("ServoDiag", "%s pin %d: ch=%d timer=%d reqFreq=%u res=%d",
+                            diagNames[i], diagPins[i], h->channel, h->timer_num, h->freq_hz, h->channel_resolution);
+                        uint32_t actual = ledc_get_freq((ledc_mode_t)(h->channel / SOC_LEDC_CHANNEL_NUM), (ledc_timer_t)h->timer_num);
+                        LogHandler::info("ServoDiag", "%s pin %d: ACTUAL freq=%u Hz", diagNames[i], diagPins[i], actual);
+                    } else {
+                        LogHandler::error("ServoDiag", "%s pin %d: perimanGetPinBus returned NULL!", diagNames[i], diagPins[i]);
+                    }
+                }
+            }
+        }
+        #endif
+        #endif // DIAGNOSTICS OFF
+        // === END DIAGNOSTIC ===
+        
         // Signal done
         m_initialized = true;
         return true;
@@ -239,27 +285,84 @@ public:
     void execute() override {
         if(!m_initialized) 
             return;
+
+        // === LOOP TIMING DIAGNOSTIC (disabled - re-enable for perf analysis) ===
+        #if 0 // DIAGNOSTICS OFF
+        #ifdef ESP_ARDUINO3
+        {
+            m_diagLoopCount++;
+            uint32_t now = millis();
+            if (now - m_diagLastPrint >= 1000) {
+                uint32_t elapsed = now - m_diagLastPrint;
+                float rate = (float)m_diagLoopCount * 1000.0f / (float)elapsed;
+                LogHandler::info("ServoDiag", "execute() rate: %.1f Hz (%u loops in %lums)", rate, m_diagLoopCount, elapsed);
+                LogHandler::info("ServoDiag", "  chRead=%uus kin=%uus common=%uus osrLedc=%uus",
+                    m_diagChRead / m_diagLoopCount, m_diagKin / m_diagLoopCount,
+                    m_diagCommon / m_diagLoopCount, m_diagOsrLedc / m_diagLoopCount);
+                LogHandler::info("ServoDiag", "    twist=%uus squeeze=%uus valve=%uus vibe=%uus",
+                    m_diagCommonTwist / m_diagLoopCount, m_diagCommonSqueeze / m_diagLoopCount,
+                    m_diagCommonValve / m_diagLoopCount, m_diagCommonVibe / m_diagLoopCount);
+                LogHandler::info("ServoDiag", "      valveRead=%uus valveLedc=%uus",
+                    m_diagValveRead / m_diagLoopCount, m_diagValveLedc / m_diagLoopCount);
+                LogHandler::info("ServoDiag", "        valveSetDuty=%uus valveUpdDuty=%uus",
+                    m_diagValveSetDuty / m_diagLoopCount, m_diagValveUpdDuty / m_diagLoopCount);
+                m_diagLoopCount = 0;
+                m_diagChRead = m_diagKin = m_diagCommon = m_diagLedc = m_diagOsrLedc = 0;
+                m_diagCommonTwist = m_diagCommonSqueeze = m_diagCommonValve = m_diagCommonVibe = 0;
+                m_diagValveRead = m_diagValveLedc = 0;
+                m_diagValveSetDuty = m_diagValveUpdDuty = 0;
+                m_diagLastPrint = now;
+            }
+        }
+        #endif
+        #endif // DIAGNOSTICS OFF
+        // === END LOOP TIMING DIAGNOSTIC ===
+
         if(m_deviceType != DeviceType::TVIBE)
         {
             // Collect inputs
             // These functions query the t-code object for the position/level at a specified time
             // Number recieved will be an integer, 0-9999
+            //#ifdef ESP_ARDUINO3
+            //uint32_t _t0 = micros();
+            //#endif
             strokeTCode = channelRead(TCODE_CHANNEL_STROKE, stroke);
             rollTCode = channelRead(TCODE_CHANNEL_ROLL, roll);
             pitchTCode = channelRead(TCODE_CHANNEL_PITCH, pitch);
+            //#ifdef ESP_ARDUINO3
+            //uint32_t _t1 = micros(); m_diagChRead += _t1 - _t0;
+            //#endif
             // If you want to mix your servos differently, enter your code below:
 
             if(m_deviceType == DeviceType::OSR)
             {
+                //#ifdef ESP_ARDUINO3
+                //uint32_t _t2 = micros();
+                //#endif
                 executeOSR(strokeTCode, rollTCode, pitchTCode);
+                //#ifdef ESP_ARDUINO3
+                //uint32_t _t3 = micros(); m_diagKin += _t3 - _t2;
+                //#endif
             }
             else if(m_deviceType == DeviceType::SR6)
             {
+                //#ifdef ESP_ARDUINO3
+                //uint32_t _t2 = micros();
+                //#endif
                 executeSR6(strokeTCode, rollTCode, pitchTCode);
+                //#ifdef ESP_ARDUINO3
+                //uint32_t _t3 = micros(); m_diagKin += _t3 - _t2;
+                //#endif
             }
         }
 
+        //#ifdef ESP_ARDUINO3
+        //uint32_t _t4 = micros();
+        //#endif
         executeCommon(stroke);
+        //#ifdef ESP_ARDUINO3
+        //uint32_t _t5 = micros(); m_diagCommon += _t5 - _t4;
+        //#endif
         // Done with servo channels
 
     }
@@ -306,6 +409,17 @@ private:
     // Rotation variables
     int rollTCode,pitchTCode;
 
+    // Loop timing diagnostic
+    #ifdef ESP_ARDUINO3
+    uint32_t m_diagLoopCount = 0;
+    uint32_t m_diagLastPrint = 0;
+    uint32_t m_diagChRead = 0;
+    uint32_t m_diagKin = 0;
+    uint32_t m_diagCommon = 0;
+    uint32_t m_diagLedc = 0;
+    uint32_t m_diagOsrLedc = 0;
+    #endif
+
     void executeOSR(int strokeTcode, int rollTcode, int pitchTcode) {
         // Calculate arm angles
         // Linear scale inputs to servo appropriate numbers
@@ -335,9 +449,9 @@ private:
 
 #ifndef ESP_PROG
         #ifdef ESP_ARDUINO3
-        ledcWrite(m_leftServoPin, leftDuty);
-        ledcWrite(m_rightServoPin, rightDuty);
-        ledcWrite(m_leftPitchServoPin, pitchDuty);
+        ledcWriteNoSpinLock(m_leftServoPin, leftDuty);
+        ledcWriteNoSpinLock(m_rightServoPin, rightDuty);
+        ledcWriteNoSpinLock(m_leftPitchServoPin, pitchDuty);
         #else
         ledcWrite(m_lowerLeftServoChannel, leftDuty);
         ledcWrite(m_lowerRightServoChannel, rightDuty);
@@ -389,12 +503,12 @@ private:
         // Set Servos
 #if !ESP_PROG
         #ifdef ESP_ARDUINO3
-        ledcWrite(m_leftServoPin, lowerLeftDuty);
-        ledcWrite(m_rightServoPin, lowerRightDuty);
-        ledcWrite(m_leftUpperServoPin, upperLeftDuty);
-        ledcWrite(m_rightUpperServoPin, upperRightDuty);
-        ledcWrite(m_leftPitchServoPin, pitchLeftDuty);
-        ledcWrite(m_rightPitchServoPin, pitchRightDuty);
+        ledcWriteNoSpinLock(m_leftServoPin, lowerLeftDuty);
+        ledcWriteNoSpinLock(m_rightServoPin, lowerRightDuty);
+        ledcWriteNoSpinLock(m_leftUpperServoPin, upperLeftDuty);
+        ledcWriteNoSpinLock(m_rightUpperServoPin, upperRightDuty);
+        ledcWriteNoSpinLock(m_leftPitchServoPin, pitchLeftDuty);
+        ledcWriteNoSpinLock(m_rightPitchServoPin, pitchRightDuty);
         #else
         ledcWrite(m_lowerLeftServoChannel, lowerLeftDuty);
         ledcWrite(m_lowerRightServoChannel, lowerRightDuty);

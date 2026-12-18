@@ -91,7 +91,11 @@ void setup()
 	// benchHandler->init();
 	// benchHandler->enable();
 	initHandler = InitHandler::getInstance();
-	SettingsHandler::SettingsHandler::setupSucceeded = initHandler->init();
+	SettingsHandler::setupSucceeded = initHandler->init();
+	// Mark setup as finished (success or failure) so the web endpoints stop
+	// reporting "restarting" and the client can never cache a stale
+	// setupSucceeded from the mid-init window.
+	SettingsHandler::setupFinished = true;
 }
 
 void readTCode(char *tcode, size_t& len)
@@ -297,6 +301,8 @@ void loop()
 
 		getTCodeInput(); // Must be executed first!
 
+		//uint32_t _t1 = micros(); t_input += _t1 - _t0;
+
 		processButton();
 
 		processCommand();
@@ -418,10 +424,17 @@ void loop()
 // #endif
 // 		}
 
+		//uint32_t _t4 = micros();
+		//#endif
 		benchHandler->benchStart(4);
 		if (motorHandler)
 			motorHandler->execute();
 		benchHandler->benchFinish("Motor handler Execute", 4);
+		//#ifdef ESP_ARDUINO3
+		//uint32_t _now = millis();
+		//static uint32_t _loopCount = 0;
+		 //_loopCount++;
+		//if (_now - diagLast >= 1000) {
 
 #if BUILD_TEMP
 		benchHandler->benchStart(5);

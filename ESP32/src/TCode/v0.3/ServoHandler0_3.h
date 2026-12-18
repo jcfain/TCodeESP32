@@ -290,9 +290,9 @@ private:
 
 #ifndef ESP_PROG
         #ifdef ESP_ARDUINO3
-        ledcWrite(m_leftServoPin, leftDuty);
-        ledcWrite(m_rightServoPin, rightDuty);
-        ledcWrite(m_leftPitchServoPin, pitchDuty);
+        ledcWriteNoSpinLock(m_leftServoPin, leftDuty);
+        ledcWriteNoSpinLock(m_rightServoPin, rightDuty);
+        ledcWriteNoSpinLock(m_leftPitchServoPin, pitchDuty);
         #else
         ledcWrite(m_lowerLeftServoChannel, leftDuty);
         ledcWrite(m_lowerRightServoChannel, rightDuty);
@@ -344,12 +344,12 @@ private:
         // Set Servos
 #if !ESP_PROG
         #ifdef ESP_ARDUINO3
-        ledcWrite(m_leftServoPin, lowerLeftDuty);
-        ledcWrite(m_rightServoPin, lowerRightDuty);
-        ledcWrite(m_leftUpperServoPin, upperLeftDuty);
-        ledcWrite(m_rightUpperServoPin, upperRightDuty);
-        ledcWrite(m_leftPitchServoPin, pitchLeftDuty);
-        ledcWrite(m_rightPitchServoPin, pitchRightDuty);
+        ledcWriteNoSpinLock(m_leftServoPin, lowerLeftDuty);
+        ledcWriteNoSpinLock(m_rightServoPin, lowerRightDuty);
+        ledcWriteNoSpinLock(m_leftUpperServoPin, upperLeftDuty);
+        ledcWriteNoSpinLock(m_rightUpperServoPin, upperRightDuty);
+        ledcWriteNoSpinLock(m_leftPitchServoPin, pitchLeftDuty);
+        ledcWriteNoSpinLock(m_rightPitchServoPin, pitchRightDuty);
         #else
         ledcWrite(m_lowerLeftServoChannel, lowerLeftDuty);
         ledcWrite(m_lowerRightServoChannel, lowerRightDuty);

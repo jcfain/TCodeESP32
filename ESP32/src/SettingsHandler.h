@@ -55,6 +55,11 @@ class SettingsHandler
 public:
     static bool initialized;
     static inline bool setupSucceeded = false;
+    /// True once InitHandler::init() has fully returned (success OR failure).
+    /// Unlike `initialized` (which flips mid-init), this guarantees setupSucceeded
+    /// holds its final value, so /systemInfo can never serve a stale false to the
+    /// web client (which fetches systemInfo once and caches it).
+    static inline bool setupFinished = false;
     static int restartInSecs;
     static inline const char* errorInfo[10];
     static inline size_t errorInfoIndex = 0;

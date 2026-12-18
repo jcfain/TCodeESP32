@@ -390,7 +390,7 @@ private:
                     twist = map(xRot, TCODE_MIN, TCODE_MAX,1000,-1000);
             }
             #ifdef ESP_ARDUINO3
-            ledcWrite(m_twistServoPin, map(m_settingsFactory->getTwistServo_ZERO() + twist,0,m_twistServo_Int,0,m_servoPWMMaxDuty));
+            ledcWriteNoSpinLock(m_twistServoPin, map(m_settingsFactory->getTwistServo_ZERO() + twist,0,m_twistServo_Int,0,m_servoPWMMaxDuty));
             #else
             ledcWrite(m_twistServoChannel, map(m_settingsFactory->getTwistServo_ZERO() + twist,0,m_twistServo_Int,0,m_servoPWMMaxDuty));
             #endif
@@ -461,7 +461,9 @@ private:
             }
         }
         #ifdef ESP_ARDUINO3
-        ledcWrite(m_valveServoPin, map(m_settingsFactory->getValveServo_ZERO() + valve,0,m_valveServo_Int,0,m_servoPWMMaxDuty));
+        // Non-blocking PWM write (see MotorHandler::ledcWriteNoSpinLock): avoids the
+        // ledc_update_duty() busy-wait introduced in platform 55.03.32 (IDF >= 5.5.x).
+        ledcWriteNoSpinLock(m_valveServoPin, map(m_settingsFactory->getValveServo_ZERO() + valve,0,m_valveServo_Int,0,m_servoPWMMaxDuty));
         #else
         ledcWrite(m_valveServoChannel, map(m_settingsFactory->getValveServo_ZERO() + valve,0,m_valveServo_Int,0,m_servoPWMMaxDuty));
         #endif
@@ -525,6 +527,16 @@ private:
         int cmd = channelRead(channel);
         if(cmd > -1) 
         {
+            #ifdef ESP_ARDUINO3
+            if (cmd > 0 && cmd <= TCODE_MAX) 
+            {
+                ledcWriteNoSpinLock(pwmChannel, map(cmd,1,TCODE_MAX,31,255));
+            } 
+            else 
+            {
+                ledcWriteNoSpinLock(pwmChannel, 0);
+            }
+            #else
             if (cmd > 0 && cmd <= TCODE_MAX) 
             {
                 ledcWrite(pwmChannel, map(cmd,1,TCODE_MAX,31,255));
@@ -533,6 +545,7 @@ private:
             {
                 ledcWrite(pwmChannel, 0);
             }
+            #endif
             // Vibe timeout functions - shuts the vibe channels down if not commanded for a specified interval
             if(m_settingsFactory->getVibTimeoutEnabled())
             {
@@ -554,11 +567,11 @@ private:
         if (m_manualLubeOverride) 
         {
 #ifdef ESP_ARDUINO3
-            ledcWrite(m_vib1Pin,m_settingsFactory->getLubeAmount());
+            ledcWriteNoSpinLock(m_vib1Pin,m_settingsFactory->getLubeAmount());
         } 
         else 
         { 
-            ledcWrite(m_vib1Pin,0);
+            ledcWriteNoSpinLock(m_vib1Pin,0);
 #else
             ledcWrite(m_vib1Channel,m_settingsFactory->getLubeAmount());
         } 
@@ -575,7 +588,7 @@ private:
                 if (cmd > 0 && cmd <= TCODE_MAX) 
                 {
 #ifdef ESP_ARDUINO3
-                    ledcWrite(m_vib1Pin, map(cmd,1,TCODE_MAX,127,255));
+                    ledcWriteNoSpinLock(m_vib1Pin, map(cmd,1,TCODE_MAX,127,255));
 #else
                     ledcWrite(m_vib1Channel, map(cmd,1,TCODE_MAX,127,255));
 #endif
@@ -595,7 +608,7 @@ private:
         {
             int squeeze = map(squeezeCmd,TCODE_MIN,TCODE_MAX,1000,-1000);
 #ifdef ESP_ARDUINO3
-            ledcWrite(m_squeezeServoPin, map(m_settingsFactory->getSqueezeServo_ZERO() + squeeze,0,m_squeezeServo_Int,0,m_servoPWMMaxDuty));
+            ledcWriteNoSpinLock(m_squeezeServoPin, map(m_settingsFactory->getSqueezeServo_ZERO() + squeeze,0,m_squeezeServo_Int,0,m_servoPWMMaxDuty));
 #else
             ledcWrite(m_squeezeServoChannel, map(m_settingsFactory->getSqueezeServo_ZERO() + squeeze,0,m_squeezeServo_Int,0,m_servoPWMMaxDuty));
 #endif
