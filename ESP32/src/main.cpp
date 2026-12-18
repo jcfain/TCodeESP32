@@ -19,7 +19,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE. */
-
+#define MAIN_LOOP_DIAGNOSTICS 0
 #include "LogHandler.h"
 #include "esp_idf_version.h"
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
@@ -298,14 +298,30 @@ void loop()
 	else
 	{
 		// otaHandler.handle();
+ 		#if MAIN_LOOP_DIAGNOSTICS == 1
+		// === LOOP SECTION TIMING DIAGNOSTIC (disabled - re-enable for perf analysis) ===
+		static uint32_t t_input=0, t_button=0, t_cmd=0, t_motion=0, t_motor=0, t_total=0;
+		static uint32_t diagLast=0;
+		uint32_t _t0 = micros();
+		#endif
 
 		getTCodeInput(); // Must be executed first!
 
-		//uint32_t _t1 = micros(); t_input += _t1 - _t0;
+ 		#if MAIN_LOOP_DIAGNOSTICS == 1
+		uint32_t _t1 = micros(); t_input += _t1 - _t0;
+		#endif
 
 		processButton();
 
+ 		#if MAIN_LOOP_DIAGNOSTICS == 1
+		uint32_t _t2 = micros(); t_button += _t2 - _t1;
+		#endif
+
 		processCommand();
+
+ 		#if MAIN_LOOP_DIAGNOSTICS == 1
+		uint32_t _t3 = micros(); t_cmd += _t3 - _t2;
+		#endif
 
 		// if (SettingsHandler::setupSucceeded)
 		// {
@@ -424,17 +440,34 @@ void loop()
 // #endif
 // 		}
 
-		//uint32_t _t4 = micros();
-		//#endif
+ 		#if MAIN_LOOP_DIAGNOSTICS == 1
+		#ifdef ESP_ARDUINO3
+		uint32_t _t4 = micros();
+		#endif
+		#endif
 		benchHandler->benchStart(4);
 		if (motorHandler)
 			motorHandler->execute();
 		benchHandler->benchFinish("Motor handler Execute", 4);
-		//#ifdef ESP_ARDUINO3
-		//uint32_t _now = millis();
-		//static uint32_t _loopCount = 0;
-		 //_loopCount++;
-		//if (_now - diagLast >= 1000) {
+ 		#if MAIN_LOOP_DIAGNOSTICS == 1
+		#ifdef ESP_ARDUINO3
+		uint32_t _t5 = micros(); t_motor += _t5 - _t4;
+		uint32_t _tTotal = _t5 - _t0; t_total += _tTotal;
+		// Print summary every second
+		uint32_t _now = millis();
+		static uint32_t _loopCount = 0;
+		 _loopCount++;
+		if (_now - diagLast >= 1000) {
+			uint32_t _elapsed = _now - diagLast;
+			LogHandler::info("LoopDiag", "rate=%lu Hz total=%luus input=%luus btn=%luus cmd=%luus motor=%luus",
+				(uint32_t)((uint64_t)_loopCount * 1000 / _elapsed),
+				t_total / _loopCount, t_input / _loopCount, t_button / _loopCount, t_cmd / _loopCount, t_motor / _loopCount);
+			t_input = t_button = t_cmd = t_motor = t_total = 0;
+			_loopCount = 0;
+			diagLast = _now;
+		}
+		#endif
+		#endif
 
 #if BUILD_TEMP
 		benchHandler->benchStart(5);

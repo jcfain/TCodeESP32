@@ -32,6 +32,7 @@ SOFTWARE. */
 #include "TagHandler.h"
 #include "callback.h"
 #include "enum.h"
+#include "PwmFast.h"
 
 class TemperatureState {
 	public:
@@ -362,11 +363,7 @@ public:
 			// 	m_lastInternalTempDuty = m_fanMaxDuty;
 			// 	LogHandler::debug(_TAG, "Setting fan duty: %f", m_lastInternalTempDuty);
 			// }
-			#ifdef ESP_ARDUINO3
-			ledcWrite(m_caseFanPin, m_lastInternalTempDuty);
-			#else
-			ledcWrite(m_caseFanChannel, m_lastInternalTempDuty);
-			#endif
+			ledcWriteNoSpinLock(m_caseFanPin, m_lastInternalTempDuty);
 		} else {
 			if(m_fanControlEnabled && !fanControlInitialized)
 				currentState = TemperatureState::RESTART_REQUIRED;
@@ -389,11 +386,7 @@ public:
 		const char* currentState = 0;
 		if(m_sleeveTempEnabled && sleeveTempInitialized) {
 			if(failsafeTriggerSleeve) {
-				#ifdef ESP_ARDUINO3
-				ledcWrite(m_heaterPin, 0);
-				#else
-				ledcWrite(m_heatChannel, 0);
-				#endif
+				ledcWriteNoSpinLock(m_heaterPin, 0);
 			} 
 			else {
 				double currentTemp = _currentSleeveTemp;
@@ -405,11 +398,7 @@ public:
 					if (definitelyLessThan(currentTemp, m_settingsFactory->getTargetTemp()) 
 					//|| (currentTemp > 0 && bootTime)
 					) {
-						#ifdef ESP_ARDUINO3
-						ledcWrite(m_heaterPin, m_settingsFactory->getHeatPWM());
-						#else
-						ledcWrite(m_heatChannel, m_settingsFactory->getHeatPWM());
-						#endif
+						ledcWriteNoSpinLock(m_heaterPin, m_settingsFactory->getHeatPWM());
 
 						// if(bootTime) 
 						// {
@@ -431,18 +420,10 @@ public:
 							if(message_callback)
 								message_callback(TemperatureType::SLEEVE, "tempReached", _currentSleeveTemp);
 						}
-						#ifdef ESP_ARDUINO3
-						ledcWrite(m_heaterPin, m_settingsFactory->getHoldPWM());
-						#else
-						ledcWrite(m_heatChannel, m_settingsFactory->getHoldPWM());
-						#endif
+						ledcWriteNoSpinLock(m_heaterPin, m_settingsFactory->getHoldPWM());
 						currentState = TemperatureState::HOLD;
 					} else {
-						#ifdef ESP_ARDUINO3
-						ledcWrite(m_heaterPin, 0);
-						#else
-						ledcWrite(m_heatChannel, 0);
-						#endif
+						ledcWriteNoSpinLock(m_heaterPin, 0);
 						currentState = TemperatureState::OFF;
 					}
 				}

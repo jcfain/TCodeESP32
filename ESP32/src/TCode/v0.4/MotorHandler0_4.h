@@ -35,7 +35,7 @@ SOFTWARE. */
 #include <esp32-hal-periman.h>
 #include <driver/ledc.h>
 #endif
-
+#define MOTOR_DIAGNOSTICS 0
 class MotorHandler0_4: public MotorHandler {
 public:
     MotorHandler0_4() {}
@@ -44,6 +44,8 @@ public:
 protected:
     TCode0_4* m_tcode = 0;
     uint32_t m_servoPWMMaxDuty;
+    uint32_t m_vibePWMMaxDuty = 255;
+    uint32_t m_lubePWMMaxDuty = 255;
     // Servo microseconds per radian
     // (Standard: 637 μs/rad)
     // (LW-20: 700 μs/rad)
@@ -69,6 +71,12 @@ protected:
         m_settingsFactory->getValue(LUBE_RESOLUTION, lubeResolution);
 
         m_servoPWMMaxDuty = static_cast<uint32_t>(pow(2, servoResolution) - 1);
+        // Vibe/lube channels are attached with their own resolution (default 8 bit),
+        // so duty writes must scale to 2^res - 1 instead of a hardcoded 255.
+        // Otherwise a higher configured resolution is silently truncated and the
+        // effective PWM depth stays at 8 bit.
+        m_vibePWMMaxDuty = static_cast<uint32_t>(pow(2, vibeResolution) - 1);
+        m_lubePWMMaxDuty = static_cast<uint32_t>(pow(2, lubeResolution) - 1);
         m_settingsFactory->getValue(MAX_SERVO_RANGE, maxServoRange);
         if(!maxServoRange)
         {
@@ -261,19 +269,67 @@ protected:
     {
         if(!m_tcode || m_initFailed)
             return;
+        #if MOTOR_DIAGNOSTICS == 1
+        #ifdef ESP_ARDUINO3
+        uint32_t _ct0 = micros();
+        #endif
+        #endif
         executeTwist();
+        #if MOTOR_DIAGNOSTICS == 1
+        #ifdef ESP_ARDUINO3
+        uint32_t _ct1 = micros(); m_diagCommonTwist += _ct1 - _ct0;
+        #endif
+        #endif
         executeSqueeze();
+        #if MOTOR_DIAGNOSTICS == 1
+        #ifdef ESP_ARDUINO3
+        uint32_t _ct2 = micros(); m_diagCommonSqueeze += _ct2 - _ct1;
+        #endif
+        #endif
         executeValve(stroke);
+        #if MOTOR_DIAGNOSTICS == 1
+        #ifdef ESP_ARDUINO3
+        uint32_t _ct3 = micros(); m_diagCommonValve += _ct3 - _ct2;
+        #endif
+        #endif
         executeVibe(0);
+        #if MOTOR_DIAGNOSTICS == 1
+        #ifdef ESP_ARDUINO3
+        uint32_t _ct4 = micros(); m_diagCommonVibe += _ct4 - _ct3;
+        #endif
+        #endif
         if(!lubeRegistered)
             executeVibe(1);
         else
             executeLube();
+        #if MOTOR_DIAGNOSTICS == 1
+        #ifdef ESP_ARDUINO3
+        uint32_t _ct5 = micros(); m_diagCommonVibe += _ct5 - _ct4;
+        #endif
+        #endif
         executeVibe(2);
         executeVibe(3);
+        #if MOTOR_DIAGNOSTICS == 1
+        #ifdef ESP_ARDUINO3
+        uint32_t _ct6 = micros(); m_diagCommonVibe += _ct6 - _ct5;
+        #endif
+        #endif
     }
     
 protected:
+    #if MOTOR_DIAGNOSTICS == 1
+    // executeCommon timing MOTOR_DIAGNOSTICS
+    #ifdef ESP_ARDUINO3
+    uint32_t m_diagCommonTwist = 0;
+    uint32_t m_diagCommonSqueeze = 0;
+    uint32_t m_diagCommonValve = 0;
+    uint32_t m_diagCommonVibe = 0;
+    uint32_t m_diagValveRead = 0;
+    uint32_t m_diagValveLedc = 0;
+    uint32_t m_diagValveSetDuty = 0;
+    uint32_t m_diagValveUpdDuty = 0;
+    #endif
+    #endif
     uint16_t channelRead(const char* name, Axis* channel) 
     {
         if(!channel)
@@ -446,6 +502,31 @@ private:
         {
             return;
         }
+        #if MOTOR_DIAGNOSTICS == 1
+        #ifdef ESP_ARDUINO3
+        // Periodic diagnostic: compare valve vs twist/squeeze LEDC hardware config
+        static uint32_t s_valveDiagCount = 0;
+        if((s_valveDiagCount++ % 25) == 0) {
+            int8_t diagPins[] = {m_valveServoPin, m_twistServoPin, m_squeezeServoPin,
+                                 m_vib0Pin, m_vib1Pin, m_vib2Pin, m_vib3Pin};
+            const char* diagNames[] = {"VALVE", "TWIST", "SQUEEZE", "VIBE0", "VIBE1", "VIBE2", "VIBE3"};
+            for(int i = 0; i < 7; i++) {
+                if(diagPins[i] >= 0) {
+                    void* bus = perimanGetPinBus((uint8_t)diagPins[i], ESP32_BUS_TYPE_LEDC);
+                    if(bus) {
+                        ledc_channel_handle_t* h = (ledc_channel_handle_t*)bus;
+                        uint32_t actual = ledc_get_freq((ledc_mode_t)(h->channel / SOC_LEDC_CHANNEL_NUM), (ledc_timer_t)h->timer_num);
+                        LogHandler::info("ServoDiag", "%s pin %d: ch=%d timer=%d reqFreq=%u res=%d ACTUAL=%u Hz",
+                            diagNames[i], diagPins[i], h->channel, h->timer_num, h->freq_hz, h->channel_resolution, actual);
+                    } else {
+                        LogHandler::error("ServoDiag", "%s pin %d: perimanGetPinBus NULL!", diagNames[i], diagPins[i]);
+                    }
+                }
+            }
+        }
+        uint32_t _vt0 = micros();
+        #endif
+        #endif // MOTOR_DIAGNOSTICS OFF
         valveCmd = channelRead(TCODE_CHANNEL_SUCK, valve);
         suckCmd = channelRead(TCODE_CHANNEL_SUCK_LEVEL, suck);
         // Use suck command if most recent
@@ -570,7 +651,12 @@ private:
         {
             if (cmd > 0 && cmd <= TCODE_MAX) 
             {
-                ledcWriteNoSpinLock(pwmChannel, map(cmd,1,TCODE_MAX,31,255));
+                // Scale to the configured vibe PWM resolution. The old hardcoded
+                // 31..255 range assumed 8-bit; with the default 8-bit vibe timer
+                // (m_vibePWMMaxDuty = 255) this is identical to the previous behavior.
+                uint32_t minDuty = m_vibePWMMaxDuty / 8;
+                if(minDuty < 1) minDuty = 1;
+                ledcWriteNoSpinLock(pwmChannel, map(cmd, 1, TCODE_MAX, minDuty, m_vibePWMMaxDuty));
             } 
             else 
             {
@@ -618,10 +704,15 @@ private:
             {
                 if (cmd > 0 && cmd <= TCODE_MAX) 
                 {
+                    // Scale to the configured lube PWM resolution (default 8 bit).
+                    // The old hardcoded 127..255 range assumed 8-bit resolution.
+                    uint32_t lubeMinDuty = m_lubePWMMaxDuty / 2;
+                    if(lubeMinDuty < 1) lubeMinDuty = 1;
+                    uint32_t lubeDuty = map(cmd, 1, TCODE_MAX, lubeMinDuty, m_lubePWMMaxDuty);
 #ifdef ESP_ARDUINO3
-                    ledcWriteNoSpinLock(m_vib1Pin, map(cmd,1,TCODE_MAX,127,255));
+                    ledcWriteNoSpinLock(m_vib1Pin, lubeDuty);
 #else
-                    ledcWrite(m_vib1Channel, map(cmd,1,TCODE_MAX,127,255));
+                    ledcWrite(m_vib1Channel, lubeDuty);
 #endif
                 } 
                 if (millis() - lube->getLast() > 500) 
