@@ -262,6 +262,50 @@ void stop()
 	dStopped = true;
 }
 
+// === STALL / HEALTH DIAGNOSTICS ===
+// The motion pipeline needs a steady loop. When a single iteration takes
+// unusually long (log/UART backpressure under the LogHandler mutex, flash
+// writes, WiFi events, a wedged task), TCode frames pile up in the shallow
+// queue and the machine stalls. Log the gap so hard-to-reproduce stalls
+// leave a trace. Gated to normal operation so the intentional delays in
+// the restart / setup-failure paths don't false-positive.
+//
+// Runs only at DEBUG level and above: below that this is a single enum
+// compare and returns - no millis(), no heap queries, no log output at
+// INFO (the level this device normally runs at).
+void checkLoopDiagnostics()
+{
+	if (LogHandler::getLogLevel() < LogLevel::DEBUG)
+		return;
+
+	static uint32_t lastLoopMs = 0;
+	uint32_t nowMs = millis();
+	bool normalOps = SettingsHandler::setupSucceeded && SettingsHandler::restartInSecs == -1 && !restarting;
+	if (lastLoopMs && normalOps && nowMs - lastLoopMs > 250)
+		LogHandler::debug(TagHandler::MainLoop, "Main loop stall: %ums between iterations - TCode frames may be dropping", (unsigned)(nowMs - lastLoopMs));
+	lastLoopMs = nowMs;
+
+	// Periodic health line: heap free/minimum catches fragmentation-driven
+	// crashes (the TCode parser and the ws library allocate per frame), and
+	// the drop counter correlates motion stalls with queue overflow.
+	// wsClients/wsEvents distinguish a wedged network task from a wedged
+	// system: if this line keeps printing while wsEvents is frozen with
+	// clients connected, the AsyncTCP task is stuck (board alive, network
+	// dead until reboot). logLevel shows whether verbose/DEBUG logging
+	// (UART backpressure) was active when a stall occurred.
+	static uint32_t lastHealthMs = 0;
+	if (normalOps && nowMs - lastHealthMs >= 30000)
+	{
+		lastHealthMs = nowMs;
+		LogHandler::debug(TagHandler::MainLoop, "Health: heap free=%u min=%u drops=%u wsClients=%u wsEvents=%u logLevel=%d",
+			(unsigned)ESP.getFreeHeap(), (unsigned)esp_get_minimum_free_heap_size(),
+			(unsigned)(webSocketHandler ? webSocketHandler->tcodeDrops() : 0),
+			(unsigned)(webSocketHandler ? webSocketHandler->clientCount() : 0),
+			(unsigned)(webSocketHandler ? webSocketHandler->wsEvents() : 0),
+			(int)LogHandler::getLogLevel());
+	}
+}
+
 void loop()
 {
 	// if(SettingsHandler::setupSucceeded && SettingsHandler::getSaving()) {
@@ -271,6 +315,7 @@ void loop()
 	// }
 	// LogHandler::verbose(TagHandler::MainLoop, "Enter loop ############################################");
 	benchHandler->benchStart(0);
+	checkLoopDiagnostics();
 	if (SettingsHandler::restartInSecs > -1 || restarting)
 	{ // check the flag here to determine if a restart is required
 		if (SettingsHandler::restartInSecs <= 0 && !restarting)
@@ -298,6 +343,9 @@ void loop()
 	else
 	{
 		// otaHandler.handle();
+		// Set true when getTCodeInput()/motion produced a frame this iteration;
+		// drives the cooperative idle yield at the end of loop().
+		bool inputRead = false;
  		#if MAIN_LOOP_DIAGNOSTICS == 1
 		// === LOOP SECTION TIMING DIAGNOSTIC (disabled - re-enable for perf analysis) ===
 		static uint32_t t_input=0, t_button=0, t_cmd=0, t_motion=0, t_motor=0, t_total=0;
@@ -306,6 +354,8 @@ void loop()
 		#endif
 
 		getTCodeInput(); // Must be executed first!
+		if (tcodeData_len > 0)
+			inputRead = true;
 
  		#if MAIN_LOOP_DIAGNOSTICS == 1
 		uint32_t _t1 = micros(); t_input += _t1 - _t0;
@@ -332,10 +382,15 @@ void loop()
 				if (SettingsHandler::setupSucceeded && SettingsHandler::getMotionEnabled())
 				{ // Motion overrides all other input
 					processMotionHandlerMovement();
+					if (tcodeData_len > 0)
+						inputRead = true;
 				}
 				else if(tcodeData_len > 0)
 				{
-					LogHandler::verbose(TagHandler::MainLoop, "TCode received. Writing: %s, len: %u", tcodeData_len, tcodeData);
+					// Args were swapped (%s got the length, %u got the pointer):
+					// garbage output or a fault whenever motion was disabled and
+					// TCode arrived. String must come first for "%s ... %u".
+					LogHandler::verbose(TagHandler::MainLoop, "TCode received. Writing: %s, len: %u", tcodeData, tcodeData_len);
 					readTCode(tcodeData, tcodeData_len);
 				}
 // 				else if (commandTCodeData_len > 0)
@@ -478,6 +533,30 @@ void loop()
 		}
 		benchHandler->benchFinish("Temp check", 5);
 #endif
+
+		// Cooperative yield: only when there is nothing to do. The loop has no
+		// other blocking call (the xTaskDelayUntil in the tail of loop() stays
+		// commented out), so without this it is a tight spin at priority 1 on
+		// the same core as DisplayTask/TempTask/BatteryTask/VoiceTask - they
+		// only get CPU when the loop blocks on WiFi/UART. A 1-tick yield here
+		// hands the core to them without adding any latency while TCode is
+		// flowing: inputRead tracks whether getTCodeInput()/motion produced a
+		// frame this iteration, and a frame still in flight clears it.
+		static bool motionIdle = true;
+		if (inputRead || tcodeData_len > 0)
+		{
+			motionIdle = false;
+		}
+		else if (SettingsHandler::getMotionEnabled() && !SettingsHandler::getMotionPaused())
+		{
+			motionIdle = true;
+		}
+		else
+		{
+			motionIdle = false;
+		}
+		if (motionIdle)
+			vTaskDelay(1 / portTICK_PERIOD_MS);
 	}
 	if (!SettingsHandler::setupSucceeded && SettingsHandler::restartInSecs == -1 && !restarting)
 	{

@@ -30,6 +30,15 @@ class WebSocketBase : public TCodeInterface {
         return m_TCodeQueue && uxQueueMessagesWaiting(m_TCodeQueue);
     }
 
+    /// Total TCode frames dropped because the queue was full (main loop
+    /// behind/stalled). Exposed for the periodic health line in main.cpp.
+    size_t tcodeDrops() const { return m_tcodeDrops; }
+
+    /// Diagnostics accessors for the main loop's health line. Overridden by
+    /// transports that track their own connection state (WebSocketHandler).
+    virtual size_t clientCount() const { return 0; }
+    virtual uint32_t wsEvents() const { return 0; }
+
     size_t read(char* buf)  override
     {
         if(!m_TCodeQueue || m_TCodeQueue == NULL)
@@ -240,8 +249,29 @@ protected:
             else 
             {
                 
-                LogHandler::verbose(_TAG, "Websocket tcode in: %s", msg);
-                xQueueSend(m_TCodeQueue, msg, 0);
+                // NO per-frame logging here: this callback runs in the
+                // AsyncTCP task (higher priority than loopTask) and
+                // LogHandler::verbose does a blocking Serial.printf under
+                // the LogHandler mutex. At ~15-20 frames/sec that starves
+                // the main loop (same mutex), the depth-10 queue overflows
+                // and frames drop -> motion stalls. The UDP handler keeps
+                // its equivalent log commented out for the same reason.
+                // The main loop already logs every frame as it writes it.
+                //LogHandler::verbose(_TAG, "Websocket tcode in: %s", msg);
+                // The queue is shallow (10 slots) and the send is non-blocking:
+                // if the main loop falls behind, frames are silently dropped and
+                // the machine stalls. Count the drops and rate-limit a warning so
+                // stalls leave a trace on serial instead of vanishing without evidence.
+                if(xQueueSend(m_TCodeQueue, msg, 0) != pdTRUE)
+                {
+                    m_tcodeDrops++;
+                    uint32_t now = millis();
+                    if(now - m_lastDropLog >= 1000)
+                    {
+                        m_lastDropLog = now;
+                        LogHandler::error(_TAG, "TCode queue full: dropped frame (%u total drops) - main loop behind or stalled", (unsigned)m_tcodeDrops);
+                    }
+                }
 // Serial.print("Time between ws calls: ");
 // Serial.println(millis() - lastCall);
 // //Serial.println(msg);
@@ -363,6 +393,10 @@ private:
     bool isBaseInitialized = false;
     int messageLimit = 5000;
     unsigned long lastMessage = millis();
+
+    /// Diagnostics for silent TCode drops (see processWebSocketTextMessage).
+    size_t m_tcodeDrops = 0;
+    uint32_t m_lastDropLog = 0;
 
     bool isLogCommand(const char* command, const size_t& len) 
     {

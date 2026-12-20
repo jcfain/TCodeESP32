@@ -189,17 +189,22 @@ public:
 			break;
 		case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
 		{
-			LogHandler::warning(_TAG, "Disconnected from station, attempting reconnection");
-			LogHandler::info(_TAG, "Reason: %u", lastReason);
+			// Read the reason FIRST and always record it: previously the log
+			// printed a stale lastReason (set by an earlier event) and the
+			// BEACON/HANDSHAKE/AUTH_EXPIRE branches never updated it, so the
+			// actual cause of a WiFi drop - the prime suspect for "network
+			// dead until power-cycle" - was silently wrong or missing.
+			// Diagnostic only: reconnection behavior below is unchanged.
 			uint8_t reason = info.wifi_sta_disconnected.reason;
+			lastReason = reason;
+			LogHandler::warning(_TAG, "Disconnected from station (reason %u), attempting reconnection", reason);
 			if (reason == WIFI_REASON_NO_AP_FOUND)
 			{
 				LogHandler::info(_TAG, "WIFI_REASON_NO_AP_FOUND");
-				lastReason = reason;
 			}
 			else if (reason == WIFI_REASON_AUTH_FAIL || reason == WIFI_REASON_CONNECTION_FAIL)
 			{
-				lastReason = reason;
+				LogHandler::info(_TAG, "WIFI_REASON_AUTH_FAIL or WIFI_REASON_CONNECTION_FAIL");
 			}
 			else if (reason == WIFI_REASON_BEACON_TIMEOUT || reason == WIFI_REASON_HANDSHAKE_TIMEOUT)
 			{
@@ -211,7 +216,7 @@ public:
 			}
 			else
 			{
-				LogHandler::info(_TAG, "Unknown reason %u", lastReason);
+				LogHandler::info(_TAG, "Other disconnect reason %u", reason);
 			}
 			WiFi.reconnect();
 			break;

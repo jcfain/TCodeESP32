@@ -156,6 +156,14 @@ public:
     //     ws.cleanupClients();
     // }
 
+    /// Diagnostics: total websocket events received (connect/disconnect/data/
+    /// ping/pong/error), incremented from the AsyncTCP task. If the health
+    /// line in main.cpp keeps printing while this counter is frozen with
+    /// clients connected, the AsyncTCP task that drives all ws I/O is wedged:
+    /// the board stays powered but the network path is dead until reboot.
+    uint32_t wsEvents() const override { return m_wsEvents; }
+    size_t clientCount() const override { return ws.count(); }
+
     void closeAll() override
     {
         for (AsyncWebSocketClient *pClient : m_clients)
@@ -166,6 +174,10 @@ private:
     bool isInitialized = false;
     // std::mutex command_mtx;
     const char* _TAG = TagHandler::WebsocketsHandler;
+    /// Incremented on every ws event (see wsEvents()); written from the
+    /// AsyncTCP task, read from the main loop - volatile is sufficient for
+    /// a diagnostic counter.
+    volatile uint32_t m_wsEvents = 0;
 // unsigned long lastCall;
     std::list<AsyncWebSocketClient *> m_clients;
     // QueueHandle_t m_TCodeQueue;
@@ -196,6 +208,7 @@ private:
 
     void onWsEvent(AsyncWebSocket * server, AsyncWebSocketClient * client, AwsEventType type, void * arg, uint8_t *data, size_t len)
     {
+        m_wsEvents++;
         if(type == WS_EVT_CONNECT)
         {
             LogHandler::debug(_TAG, "ws[%s][%u] connect", server->url(), client->id());
