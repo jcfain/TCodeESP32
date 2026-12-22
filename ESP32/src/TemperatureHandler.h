@@ -153,7 +153,7 @@ public:
 		sensorsInternal.begin();
 		if(!sensorsInternal.getAddress(internalDeviceAddress, 0)) {
 			LogHandler::error(_TAG, "No temp sensor found on internal bus (index 0).");
-			sleeveTempInitialized = false;
+			internalTempInitialized = false;
 			return;
 		}
 		sensorsInternal.setResolution(internalDeviceAddress, resolution);
