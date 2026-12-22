@@ -200,14 +200,18 @@ public:
         LogHandler &log = getInstance();
         size_t len = 0;
         if (log.m_currentLogLevel >= LogLevel::INFO) {
+            char buf[internal_buffer_length];
             xSemaphoreTake(log.m_xMutex, portMAX_DELAY);
             if (isLogged(tag)) {
                 va_list vArgs;
                 va_start(vArgs, format);
-                len = parseMessage(format, "[INFO]", tag, LogLevel::INFO, vArgs);
+                len = formatMessage(buf, sizeof(buf), format, "[INFO]", tag, LogLevel::INFO, vArgs);
                 va_end(vArgs);
             }
             xSemaphoreGive(log.m_xMutex);
+            // Emit outside the mutex: the message callback does a network
+            // send that can block on a stalled websocket client.
+            emitMessage(buf, len, LogLevel::INFO);
         }
         return len;
     }
@@ -216,14 +220,16 @@ public:
         LogHandler &log = getInstance();
         size_t len = 0;
         if (log.m_currentLogLevel >= LogLevel::WARNING) {
+            char buf[internal_buffer_length];
             xSemaphoreTake(log.m_xMutex, portMAX_DELAY);
             if (isLogged(tag)) {
                 va_list vArgs;
                 va_start(vArgs, format);
-                len = parseMessage(format, "[WARNING]", tag, LogLevel::WARNING, vArgs);
+                len = formatMessage(buf, sizeof(buf), format, "[WARNING]", tag, LogLevel::WARNING, vArgs);
                 va_end(vArgs);
             }
             xSemaphoreGive(log.m_xMutex);
+            emitMessage(buf, len, LogLevel::WARNING);
         }
         return len;
     }
@@ -232,14 +238,16 @@ public:
         LogHandler &log = getInstance();
         size_t len = 0;
         if (log.m_currentLogLevel >= LogLevel::ERROR) {
+            char buf[internal_buffer_length];
             xSemaphoreTake(log.m_xMutex, portMAX_DELAY);
             if (isLogged(tag)) {
                 va_list vArgs;
                 va_start(vArgs, format);
-                len = parseMessage(format, "[ERROR]", tag, LogLevel::ERROR, vArgs);
+                len = formatMessage(buf, sizeof(buf), format, "[ERROR]", tag, LogLevel::ERROR, vArgs);
                 va_end(vArgs);
             }
             xSemaphoreGive(log.m_xMutex);
+            emitMessage(buf, len, LogLevel::ERROR);
         }
         return len;
     }
@@ -248,14 +256,16 @@ public:
         LogHandler &log = getInstance();
         size_t len = 0;
         if (log.m_currentLogLevel >= LogLevel::DEBUG) {
+            char buf[internal_buffer_length];
             xSemaphoreTake(log.m_xMutex, portMAX_DELAY);
             if (isLogged(tag)) {
                 va_list vArgs;
                 va_start(vArgs, format);
-                len = parseMessage(format, "[DEBUG]", tag, LogLevel::DEBUG, vArgs);
+                len = formatMessage(buf, sizeof(buf), format, "[DEBUG]", tag, LogLevel::DEBUG, vArgs);
                 va_end(vArgs);
             }
             xSemaphoreGive(log.m_xMutex);
+            emitMessage(buf, len, LogLevel::DEBUG);
         }
         return len;
     }
@@ -264,14 +274,16 @@ public:
         LogHandler &log = getInstance();
         size_t len = 0;
         if (log.m_currentLogLevel >= LogLevel::VERBOSE) {
+            char buf[internal_buffer_length];
             xSemaphoreTake(log.m_xMutex, portMAX_DELAY);
             if (isLogged(tag)) {
                 va_list vArgs;
                 va_start(vArgs, format);
-                len = parseMessage(format, "[VERBOSE]", tag, LogLevel::VERBOSE, vArgs);
+                len = formatMessage(buf, sizeof(buf), format, "[VERBOSE]", tag, LogLevel::VERBOSE, vArgs);
                 va_end(vArgs);
             }
             xSemaphoreGive(log.m_xMutex);
+            emitMessage(buf, len, LogLevel::VERBOSE);
         }
         return len;
     }
@@ -283,12 +295,14 @@ public:
     static size_t raw(const char *format = "", ...) {
         LogHandler &log = getInstance();
         size_t len = 0;
+        char buf[internal_buffer_length];
         xSemaphoreTake(log.m_xMutex, portMAX_DELAY);
         va_list vArgs;
         va_start(vArgs, format);
-        len = parseMessage(format, "", "", LogLevel::NONE, vArgs);
+        len = formatMessage(buf, sizeof(buf), format, "", "", LogLevel::NONE, vArgs);
         va_end(vArgs);
         xSemaphoreGive(log.m_xMutex);
+        emitMessage(buf, len, LogLevel::NONE);
         return len;
     }
 
@@ -398,13 +412,19 @@ private:
     char m_lastError[internal_buffer_length];
     bool m_filterDuplicates = false;
 
-    static size_t parseMessage(const char *valueFormat, const char *level,
-                             const char *tag, LogLevel logLevel, va_list vArgs) 
+    /// @brief Formats a log message into buf WITHOUT emitting it. Must be
+    /// called with m_xMutex held (it reads m_last* duplicate-filter state).
+    /// Returns the formatted length, or 0 if the message was filtered
+    /// (duplicate) or the format was invalid. The caller then releases the
+    /// mutex and calls emitMessage() - blocking UART/network I/O must never
+    /// run under the mutex (a stalled client would freeze every logging task).
+    static size_t formatMessage(char* buf, size_t bufLen, const char *valueFormat, const char *level,
+                             const char *tag, LogLevel logLevel, va_list vArgs)
     {
         LogHandler &log = getInstance();
-		if (strlen(valueFormat) > internal_buffer_length) 
+		if (strlen(valueFormat) > bufLen) 
         {
-			Serial.println("[LogHandler::parseMessage] Error Log value too big for buffer");
+			Serial.println("[LogHandler::formatMessage] Error Log value too big for buffer");
 			return 0;
 		}
 		char temp[internal_buffer_length] = {'\0'};
@@ -412,7 +432,7 @@ private:
 
 		if (len < 0) 
         {
-			Serial.println("[LogHandler::parseMessage] Error printing vargs");
+			Serial.println("[LogHandler::formatMessage] Error printing vargs");
 			return 0;
 		}
 		// for (size_t i = internal_buffer_length - 1; i >= 0; --i) 
@@ -423,15 +443,15 @@ private:
 		// 	}
 		// 	temp[i] = 0;
 		// }
-		char temp2[internal_buffer_length] = {'\0'};
+		int len2 = 0;
         if(logLevel == LogLevel::NONE)
-            len = snprintf(temp2, internal_buffer_length, "%s", temp);
+            len2 = snprintf(buf, bufLen, "%s", temp);
         else
-            len = snprintf(temp2, internal_buffer_length, "%s %s: %s\n", level, tag, temp);
+            len2 = snprintf(buf, bufLen, "%s %s: %s\n", level, tag, temp);
 
-		if (len < 0) 
+		if (len2 < 0) 
         {
-			Serial.println("[LogHandler::parseMessage] Error printing with tag");
+			Serial.println("[LogHandler::formatMessage] Error printing with tag");
 			return 0;
 		}
 
@@ -443,20 +463,19 @@ private:
             case LogLevel::WARNING:
                     break;
 			case LogLevel::ERROR:
-				if (strcmp(log.m_lastError, temp2) == 0)
+				if (strcmp(log.m_lastError, buf) == 0)
 					return 0;
 				break;
 			case LogLevel::VERBOSE:
-				if (strcmp(log.m_lastVerbose, temp2) == 0)
+				if (strcmp(log.m_lastVerbose, buf) == 0)
 					return 0;
 				break;
 			case LogLevel::DEBUG:
-				if (strcmp(log.m_lastDebug, temp2) == 0)
+				if (strcmp(log.m_lastDebug, buf) == 0)
 					return 0;
 				break;
 			}
 		}
-		Serial.printf("%s", temp2);
 		switch (logLevel) 
         {
             case LogLevel::NONE:
@@ -464,21 +483,32 @@ private:
             case LogLevel::WARNING:
                 break;
             case LogLevel::ERROR:
-                strncpy(log.m_lastError, temp2, internal_buffer_length);
+                strncpy(log.m_lastError, buf, internal_buffer_length);
                 break;
             case LogLevel::VERBOSE:
-                strncpy(log.m_lastVerbose, temp2, internal_buffer_length);
+                strncpy(log.m_lastVerbose, buf, internal_buffer_length);
                 break;
             case LogLevel::DEBUG:
-                strncpy(log.m_lastDebug, temp2, internal_buffer_length);
+                strncpy(log.m_lastDebug, buf, internal_buffer_length);
                 break;
 		}
+        return len2;
+    }
 
+    /// Emits an already-formatted message: blocking UART write plus the
+    /// websocket message callback. MUST be called WITHOUT m_xMutex held -
+    /// the callback performs a network send that can block on a stalled
+    /// client, and holding the mutex across it freezes every logging task.
+    static void emitMessage(const char* message, const size_t& len, const LogLevel& logLevel)
+    {
+        LogHandler &log = getInstance();
+        if (len == 0)
+            return;
+		Serial.printf("%s", message);
         // Removed due to instability in ESP32 S
-        //  storeLog(temp2, len, logLevel);
+        //  storeLog(message, len, logLevel);
 		if (log.m_message_callback)
-			log.m_message_callback(temp2, len, logLevel);
-        return len;
+			log.m_message_callback(message, len, logLevel);
     }
 
     static bool isTagged(const char *tag) {

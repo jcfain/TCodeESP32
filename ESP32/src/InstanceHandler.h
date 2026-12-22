@@ -205,17 +205,17 @@ void tempChangeCallBack(const TemperatureType& type, const char *message, const 
     {
         if (strpbrk(message, "{") == nullptr)
         {
-            webSocketHandler->sendCommand(message, strlen(message));
+            webSocketHandler->sendStatusCommand(message, strlen(message));
         }
         else
         {
             if (type == TemperatureType::SLEEVE)
             {
-                webSocketHandler->sendCommand("sleeveTempStatus", 17, message, strlen(message));
+                webSocketHandler->sendStatusCommand("sleeveTempStatus", 17, message, strlen(message));
             }
             else
             {
-                webSocketHandler->sendCommand("internalTempStatus", 19, message, strlen(message));
+                webSocketHandler->sendStatusCommand("internalTempStatus", 19, message, strlen(message));
             }
         }
     }
@@ -272,7 +272,7 @@ void batteryVoltageCallback(const float& capacityRemainingPercentage, const floa
         // char tempJson[150];
         // int len = snprintf(tempJson, 150, "{\"batteryCapacityRemaining\":%f, \"batteryCapacityRemainingPercentage\":%f, \"batteryVoltage\":%f, \"batteryTemperature\":%f}", capacityRemaining, capacityRemainingPercentage, voltage, temperature);
         String statusJson("{\"batteryCapacityRemaining\":\"" + String(capacityRemaining) + "\", \"batteryCapacityRemainingPercentage\":\"" + String(capacityRemainingPercentage) + "\", \"batteryVoltage\":\"" + String(voltage) + "\", \"batteryTemperature\":\"" + String(temperature) + "\"}");
-        webSocketHandler->sendCommand("batteryStatus", 14, statusJson.c_str(), statusJson.length());
+        webSocketHandler->sendStatusCommand("batteryStatus", 14, statusJson.c_str(), statusJson.length());
     }
 #endif
 }
@@ -394,7 +394,7 @@ void settingChangeCallback(const SettingProfile &profile, const char *settingTha
             // TODO add channe; specific updates when moving to its own save...maybe...
             motionHandler->updateChannelRanges();
         } else if (strcmp(settingThatChanged, "channelRangesEnabled") == 0) {
-            webSocketHandler->sendCommand("channelRangesEnabled", 21, SettingsHandler::getChannelRangesEnabled() ? "true" : "false", 6);
+            webSocketHandler->sendStatusCommand("channelRangesEnabled", 21, SettingsHandler::getChannelRangesEnabled() ? "true" : "false", 6);
         }
         
     }

@@ -30,6 +30,7 @@ SOFTWARE. */
 #include "logging/LogHandler.h"
 #include "TagHandler.h"
 #include "TCodeInterface.h"
+#include "TCodeArrivalMonitor.h"
 
 
 class Udphandler : public TCodeInterface
@@ -78,6 +79,14 @@ class Udphandler : public TCodeInterface
 		memcpy(udp->packetBuffer, packet.data(), packetLen);
 		//size_t len = packet.readBytes(udp->packetBuffer, sizeof(packetBuffer));
 		udp->packetBuffer[packetLen] = '\0';
+		// Arrival timing + stall diagnostics are owned by the shared
+		// TCodeArrivalMonitor (see TCodeArrivalMonitor.h): it tracks the
+		// inter-packet gap, parses the frame's I<interval> action period, warns
+		// (WARNING) when the gap exceeds 3x that period (sender stall /
+		// dropout), and logs the per-packet detail at VERBOSE. Queue depth here
+		// is the depth this packet represents (current + 1), matching the
+		// pre-refactor behavior of logging before the enqueue below.
+		udp->m_arrivalMonitor.onFrame((const char*)udp->packetBuffer, (uint32_t)(uxQueueMessagesWaiting(udp->m_TCodeQueue) + 1));
 		if(xQueueSend(udp->m_TCodeQueue, udp->packetBuffer, 0) != pdTRUE)
 			LogHandler::error(udp->_TAG, "UDP queue full");
 	}
@@ -111,6 +120,17 @@ class Udphandler : public TCodeInterface
         //LogHandler::verbose(_TAG, "Recieve tcode: %s", buf);
         return strnlen(buf, MAX_COMMAND);
     }
+
+    /// Silence watchdog: delegates to the shared TCodeArrivalMonitor (see
+    /// TCodeArrivalMonitor.h). Sampled during a TCode silence so a heap crisis
+    /// that caused the stall is caught in the act. Only ticks while the
+    /// previous frame declared an action period, so real pauses (DSTOP / setup
+    /// frames) never trigger it.
+    void checkTCodeSilence()
+    {
+        uint32_t q = m_TCodeQueue ? (uint32_t)uxQueueMessagesWaiting(m_TCodeQueue) : 0;
+        m_arrivalMonitor.checkSilence(q);
+    }
     
   private: 
     const char* _TAG = TagHandler::UdpHandler;
@@ -124,6 +144,11 @@ class Udphandler : public TCodeInterface
     bool initialized = false;
     char packetBuffer[MAX_COMMAND] = {0}; //buffer to hold incoming packet
     char jsonIdentifier[2] = "{";
+
+    /// Shared TCode arrival/stall diagnostics (see TCodeArrivalMonitor.h and
+    /// udpCallback / checkTCodeSilence). Constructed with this transport's tag
+    /// so its logs filter under "udp-handler".
+    TCodeArrivalMonitor m_arrivalMonitor{_TAG, "udp"};
 };
 
 

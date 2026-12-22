@@ -50,11 +50,10 @@ public:
             onWsEvent(server, client, type, arg, data, len);
         });
         server->addHandler(&ws);
-        m_TCodeQueue = xQueueCreate(10, sizeof(char[MAX_COMMAND]));
+        m_TCodeQueue = xQueueCreate(32, sizeof(char[MAX_COMMAND]));
         if(m_TCodeQueue == NULL) {
             LogHandler::error(_TAG, "Error creating the tcode queue");
         }
-        m_xMutex = xSemaphoreCreateMutex();
         isInitialized = true;
     }
     
@@ -75,22 +74,20 @@ public:
         }
     }
 
+    /// TCode command replies (D0/D1/D2/DSTOP) and settings-save responses.
+    /// Uses the dedicated TCode-reply mutex (m_xWsMutex) so rare command
+    /// replies never contend with high-rate log/status traffic.
     void sendCommand(const char* command, size_t commandLen, const char* message = 0, size_t messageLen = 0) override
     {
-        if(isInitialized && ws.count()) 
-        {
-            xSemaphoreTake(m_xMutex, portMAX_DELAY);
-            m_lastSend = millis();
+        sendCommandLocked(m_xWsMutex, command, commandLen, message, messageLen);
+    }
 
-            char commandJson[commandLen + messageLen + COMMAND_PADDING];
-            size_t len = compileCommand(commandJson, command, commandLen, message, messageLen);
-            if(!len) {
-                xSemaphoreGive(m_xMutex);
-                return;
-            }
-            ws.textAll(commandJson, len);
-            xSemaphoreGive(m_xMutex);
-        }
+    /// Status broadcasts (temperature, battery, channel ranges). Routed
+    /// through the logging/status mutex (m_xMutex) so they are serialized
+    /// with log delivery but never block or contend with TCode replies.
+    void sendStatusCommand(const char* command, size_t commandLen, const char* message = 0, size_t messageLen = MAX_WS_MESSAGE) override
+    {
+        sendCommandLocked(m_xMutex, command, commandLen, message, messageLen);
     }
 
     /// Logs are delivered ONLY to clients that subscribed via the
@@ -186,6 +183,32 @@ private:
 
     std::mutex serial_mtx;
     int m_lastSend;
+
+    /// Shared send path for both mutexes: compile the command JSON and
+    /// broadcast via ws.textAll() while holding the given mutex. The
+    /// AsyncWebSocket library serializes the actual socket writes internally
+    /// (per-client _queue_lock), so this mutex only needs to keep the
+    /// compile+broadcast of one logical message atomic against the other
+    /// app-level send paths and m_logSubscribers mutation. compileCommand
+    /// deliberately uses raw Serial.printf (no LogHandler::* calls), so
+    /// holding either WS mutex here preserves the LogHandler-outer invariant.
+    void sendCommandLocked(SemaphoreHandle_t mutex, const char* command, size_t commandLen, const char* message, size_t messageLen)
+    {
+        if(isInitialized && ws.count())
+        {
+            xSemaphoreTake(mutex, portMAX_DELAY);
+            m_lastSend = millis();
+
+            char commandJson[commandLen + messageLen + COMMAND_PADDING];
+            size_t len = compileCommand(commandJson, command, commandLen, message, messageLen);
+            if(!len) {
+                xSemaphoreGive(mutex);
+                return;
+            }
+            ws.textAll(commandJson, len);
+            xSemaphoreGive(mutex);
+        }
+    }
 
     /// Transport glue for the base class's shared per-client log routing:
     /// the base stores clients as void* and calls back through here.

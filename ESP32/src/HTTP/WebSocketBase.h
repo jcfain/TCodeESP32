@@ -8,6 +8,7 @@
 // #include "LogHandler.h"
 #include "BatteryHandler.h"
 #include "TCodeInterface.h"
+#include "TCodeArrivalMonitor.h"
 
 class WebSocketBase : public TCodeInterface {
     public:
@@ -17,6 +18,33 @@ class WebSocketBase : public TCodeInterface {
     }
 
     virtual void sendCommand(const char* command, size_t commandLen, const char* message = 0, size_t messageLen = MAX_WS_MESSAGE) = 0;
+
+    /// Take the logging/status mutex (logs + temperature/battery broadcasts).
+    /// This is m_xMutex, kept as the inner lock of the LogHandler-outer
+    /// invariant (see the mutex declarations).
+    void lockLogMutex() {
+        if(m_xMutex != NULL) xSemaphoreTake(m_xMutex, portMAX_DELAY);
+    }
+    void unlockLogMutex() {
+        if(m_xMutex != NULL) xSemaphoreGive(m_xMutex);
+    }
+
+    /// Take the TCode-reply mutex. Guards ws.* for rare command replies so
+    /// they never contend with high-rate log/status traffic on m_xMutex.
+    void lockTCodeMutex() {
+        if(m_xWsMutex != NULL) xSemaphoreTake(m_xWsMutex, portMAX_DELAY);
+    }
+    void unlockTCodeMutex() {
+        if(m_xWsMutex != NULL) xSemaphoreGive(m_xWsMutex);
+    }
+
+    /// Status broadcast (temperature, battery, etc.). Routed through the
+    /// logging/status mutex (m_xMutex) so it never contends with rare TCode
+    /// command replies. Default falls back to sendCommand() for transports
+    /// that do not override it.
+    virtual void sendStatusCommand(const char* command, size_t commandLen, const char* message = 0, size_t messageLen = MAX_WS_MESSAGE) {
+        sendCommand(command, commandLen, message, messageLen);
+    }
     virtual void closeAll() = 0;
 
     /// Sends pre-compiled JSON to a single client. Transport-specific: each
@@ -38,6 +66,18 @@ class WebSocketBase : public TCodeInterface {
     /// transports that track their own connection state (WebSocketHandler).
     virtual size_t clientCount() const { return 0; }
     virtual uint32_t wsEvents() const { return 0; }
+
+    /// Silence watchdog: delegates to the shared TCodeArrivalMonitor (see
+    /// TCodeArrivalMonitor.h). Sampled during a TCode silence so a heap crisis
+    /// that caused the stall is caught in the act. Only ticks while the
+    /// previous frame declared an action period, so real pauses (DSTOP / setup
+    /// frames) never trigger it. Passes the live client count so the log shows
+    /// connection state alongside heap/queue.
+    void checkTCodeSilence()
+    {
+        uint32_t q = m_TCodeQueue ? (uint32_t)uxQueueMessagesWaiting(m_TCodeQueue) : 0;
+        m_arrivalMonitor.checkSilence(q, (int)clientCount());
+    }
 
     size_t read(char* buf)  override
     {
@@ -93,21 +133,55 @@ class WebSocketBase : public TCodeInterface {
     /// - Subscriptions are per connection and do not survive reconnects;
     ///   the web UI re-subscribes on open when the setting is enabled.
     /// NOTE: sendLog() is called from LogHandler callbacks (logCallBack),
-    /// which run while the LogHandler mutex is held and re-enter this path,
-    /// so none of these functions take m_xMutex.
+    /// which run while the LogHandler mutex is held and re-enter this path.
+    /// Delivery below takes m_xMutex - the same mutex direct sendCommand()
+    /// sends hold - to serialize against concurrent ws.textAll() on shared
+    /// clients and to guard m_logSubscribers against mutation from the
+    /// AsyncTCP task (subscribe/disconnect).
+    /// LOCK ORDER INVARIANT: LogHandler mutex outer, m_xMutex inner. Never
+    /// call LogHandler::* while holding m_xMutex (compileCommand deliberately
+    /// uses raw Serial.printf for this reason).
     void sendLogToSubscribers(LogLevel level, const char* message, size_t len = MAX_WS_MESSAGE) {
         const char* command = logCommandName(level);
         if(!command)
             return;
-        if(m_logSubscribers.empty())
+        // LogLevel::NONE is emitted ONLY by LogHandler::raw(), which is used
+        // exclusively by user-interactive command replies (printCommandHelp's
+        // #help screen, printMemoryInfo's #print-mem). Those are direct answers
+        // to a command the user just typed, not streaming backend logs, so they
+        // must NOT inherit the subscribeLogs gate - "Enable backend logging"
+        // off should silence the log firehose, not the command replies. Route
+        // NONE through the direct command channel (the same path D0/D1/D2/DSTOP
+        // replies use, on the dedicated TCode-reply mutex) and broadcast to all
+        // connected clients. Real log levels (ERROR..VERBOSE) stay gated below.
+        if(level == LogLevel::NONE)
+        {
+            sendCommand(command, strlen(command), message, len);
             return;
+        }
+        // Non-blocking take: logs are best-effort. If a command send holds
+        // m_xMutex (blocking across ws.textAll/client->text), skip this log
+        // delivery instead of waiting - keeps the AsyncTCP task and TempTask
+        // from ever blocking on the mutex for log delivery, which was
+        // stalling the main loop's drain rate and causing TCode queue drops.
+        if(xSemaphoreTake(m_xMutex, 0) != pdTRUE)
+            return;
+        if(m_logSubscribers.empty())
+        {
+            xSemaphoreGive(m_xMutex);
+            return;
+        }
         size_t commandLen = strlen(command);
         char commandJson[commandLen + len + COMMAND_PADDING];
         size_t jsonLen = compileCommand(commandJson, command, commandLen, message, len);
         if(!jsonLen)
+        {
+            xSemaphoreGive(m_xMutex);
             return;
+        }
         for (void* subscriber : m_logSubscribers)
             sendToClient(subscriber, commandJson, jsonLen);
+        xSemaphoreGive(m_xMutex);
     }
 
     /// Returns true if the message was a log subscription command (and was
@@ -129,8 +203,12 @@ class WebSocketBase : public TCodeInterface {
     }
 
     void setLogSubscription(void* client, bool subscribe) {
-        auto subscriber = std::find(m_logSubscribers.begin(), m_logSubscribers.end(), client);
         bool changed = false;
+        // Guarded by m_xMutex (same mutex as delivery in sendLogToSubscribers).
+        // The LogHandler::debug below MUST stay outside the critical section -
+        // lock order invariant: LogHandler mutex outer, m_xMutex inner.
+        xSemaphoreTake(m_xMutex, portMAX_DELAY);
+        auto subscriber = std::find(m_logSubscribers.begin(), m_logSubscribers.end(), client);
         if(subscribe && subscriber == m_logSubscribers.end()) {
             m_logSubscribers.push_back(client);
             changed = true;
@@ -138,12 +216,15 @@ class WebSocketBase : public TCodeInterface {
             m_logSubscribers.erase(subscriber);
             changed = true;
         }
+        xSemaphoreGive(m_xMutex);
         if(changed)
             LogHandler::debug(_TAG, "ws log subscription %s", subscribe ? "enabled" : "disabled");
     }
 
     void removeLogSubscription(void* client) {
+        xSemaphoreTake(m_xMutex, portMAX_DELAY);
         m_logSubscribers.remove(client);
+        xSemaphoreGive(m_xMutex);
     }
 
     static void startLoggingTask(void *taskStartParameters)
@@ -158,13 +239,25 @@ class WebSocketBase : public TCodeInterface {
 
 protected:
     QueueHandle_t m_TCodeQueue;
-    SemaphoreHandle_t m_xMutex;
+    /// Two independent send mutexes so that high-rate status broadcasts
+    /// (logs, temperature) cannot starve rare TCode command replies
+    /// (D0/D1/D2/DSTOP).
+    ///   m_xMutex    = logging/status mutex (logs + temperature/battery).
+    ///   m_xWsMutex  = TCode-reply mutex (guards ws.* for command replies).
+    /// LOCK ORDER INVARIANT (preserved from before the split): the
+    /// LogHandler mutex is outer, m_xMutex is inner, because sendLog() is
+    /// invoked from LogHandler callbacks while the LogHandler mutex is held.
+    /// The two WS mutexes are NEVER held nested (sendLog takes only m_xMutex;
+    /// sendCommand/sendStatusCommand take only one WS mutex), so there is no
+    /// WS<->WS nesting and no deadlock is possible.
+    SemaphoreHandle_t m_xMutex = xSemaphoreCreateMutex();
+    SemaphoreHandle_t m_xWsMutex = xSemaphoreCreateMutex();
     static const int COMMAND_PADDING = 100;
 
     /// Clients that asked to receive log messages via "subscribeLogs".
     /// Empty by default, so log delivery costs nothing until a client
-    /// explicitly subscribes. Not guarded by m_xMutex on purpose: the
-    /// send path runs inside LogHandler callbacks (see sendLog docs).
+    /// explicitly subscribes. Guarded by m_xMutex: mutated from the
+    /// AsyncTCP task (subscribe/disconnect), iterated from any logging task.
     std::list<void*> m_logSubscribers;
 
     size_t compileCommand(char* buf, const char* command, size_t commandLen, const char* message = 0, size_t messageLen = 0) {
@@ -258,7 +351,16 @@ protected:
                 // its equivalent log commented out for the same reason.
                 // The main loop already logs every frame as it writes it.
                 //LogHandler::verbose(_TAG, "Websocket tcode in: %s", msg);
-                // The queue is shallow (10 slots) and the send is non-blocking:
+                // Arrival timing + stall diagnostics are owned by the shared
+                // TCodeArrivalMonitor (see TCodeArrivalMonitor.h): it tracks the
+                // inter-frame gap, parses the frame's I<interval> action period,
+                // warns (WARNING) when the gap exceeds 3x that period (sender
+                // stall / dropout), and logs the per-frame detail at VERBOSE.
+                // Queue depth here is the depth this frame represents (current +
+                // 1), matching the pre-refactor behavior of logging before the
+                // enqueue below.
+                m_arrivalMonitor.onFrame(msg, (uint32_t)(uxQueueMessagesWaiting(m_TCodeQueue) + 1));
+                // The queue is shallow and the send is non-blocking:
                 // if the main loop falls behind, frames are silently dropped and
                 // the machine stalls. Count the drops and rate-limit a warning so
                 // stalls leave a trace on serial instead of vanishing without evidence.
@@ -397,6 +499,11 @@ private:
     /// Diagnostics for silent TCode drops (see processWebSocketTextMessage).
     size_t m_tcodeDrops = 0;
     uint32_t m_lastDropLog = 0;
+
+    /// Shared TCode arrival/stall diagnostics (see TCodeArrivalMonitor.h and
+    /// processWebSocketTextMessage / checkTCodeSilence). Constructed with this
+    /// transport's tag so its logs filter under "webSocket-base".
+    TCodeArrivalMonitor m_arrivalMonitor{_TAG, "ws"};
 
     bool isLogCommand(const char* command, const size_t& len) 
     {

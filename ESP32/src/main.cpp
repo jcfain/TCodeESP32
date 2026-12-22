@@ -315,6 +315,11 @@ void loop()
 	// }
 	// LogHandler::verbose(TagHandler::MainLoop, "Enter loop ############################################");
 	benchHandler->benchStart(0);
+	// TCode silence watchdog: sample heap/queue during a mid-playback gap so a
+	// heap crisis that caused the stall is caught in the act. Runs regardless
+	// of log level (it is warning-gated and self-throttled to 500ms).
+	if (webSocketHandler) webSocketHandler->checkTCodeSilence();
+	if (udpHandler) udpHandler->checkTCodeSilence();
 	checkLoopDiagnostics();
 	if (SettingsHandler::restartInSecs > -1 || restarting)
 	{ // check the flag here to determine if a restart is required
